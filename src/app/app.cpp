@@ -51,6 +51,9 @@ bool App::init(int argc, char** argv) {
   window = SDL_CreateWindow("God Field", 1280, 800, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
   SDL_SetWindowMinimumSize(window, 420, 320);
+  cursorArrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+  cursorPointer = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+  cursorText = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
   std::string err;
   assetsDir = resolveAssetsDir(argc, argv);
   if (!vk.init(window, &err)) { fprintf(stderr, "vulkan: %s\n", err.c_str()); return false; }
@@ -93,6 +96,10 @@ bool App::init(int argc, char** argv) {
 
 void App::close() {
   if (activeBuffer) activeBuffer = nullptr;
+  if (cursorArrow) SDL_DestroyCursor(cursorArrow);
+  if (cursorPointer) SDL_DestroyCursor(cursorPointer);
+  if (cursorText) SDL_DestroyCursor(cursorText);
+  cursorArrow = cursorPointer = cursorText = nullptr;
   SDL_StopTextInput(window);
   battle.reset();
   if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
@@ -713,11 +720,8 @@ void App::drawDialogServers() {
   p.text("Add a server", x + 30, fy, 26, true, theme::brand, 34);
   Rect nf{x + 30, fy + 38, 220, 34};
   Rect uf{x + 260, fy + 38, w - 290 - 130, 34};
-  if (serverNameInput.empty()) p.text("Name (optional)", nf.x + 7, nf.y, 20, false, theme::gray, 34);
-  if (serverUrlInput.empty()) p.text("http://host:port", uf.x + 7, uf.y, 20, false, theme::gray, 34);
-  p.rect(nf.x, nf.y, nf.w, nf.h, theme::lavender, 5);
-  textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive);
-  textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive);
+  textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive, false, false, "Name");
+  textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive, false, false, "IP / domain");
   if (activeFieldId == "srv.name" || activeFieldId == "srv.url") {
     activeSubmit = [this]() {
       addServer(serverNameInput, serverUrlInput);
@@ -902,6 +906,8 @@ void App::draw() {
     rightUpThisFrame = false;
     dialogJustOpened = false;
     keyBackspace = keyEnter = keyEscape = keyDelete = false;
+    keyPaste = keyCopy = keyCut = keySelectAll = false;
+    keyLeft = keyRight = keyHome = keyEnd = false;
     textInput.clear();
     sleepMs(16); // avoid a busy spin while the swapchain is unavailable
     return;
@@ -909,6 +915,8 @@ void App::draw() {
 
   computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY);
 
+  hoverPointer = false;
+  hoverTextCursor = false;
   p.beginFrame();
   p.setTransform(frameScale, frameOriginX, frameOriginY);
   // The shell.
@@ -950,7 +958,17 @@ void App::draw() {
   rightUpThisFrame = false;
   dialogJustOpened = false;
   keyBackspace = keyEnter = keyEscape = keyDelete = false;
+  keyPaste = keyCopy = keyCut = keySelectAll = false;
+  keyLeft = keyRight = keyHome = keyEnd = false;
   textInput.clear();
+  {
+    int wantCursor = hoverTextCursor ? 2 : hoverPointer ? 1 : 0;
+    if (wantCursor != cursorShown) {
+      cursorShown = wantCursor;
+      SDL_Cursor* c = wantCursor == 2 ? cursorText : wantCursor == 1 ? cursorPointer : cursorArrow;
+      if (c) SDL_SetCursor(c);
+    }
+  }
   vk.endFrame();
 }
 
@@ -979,38 +997,157 @@ int App::run() {
           wheelDelta += ev.wheel.y;
           break;
         case SDL_EVENT_TEXT_INPUT:
-          if (activeBuffer) {
-            textInput += ev.text.text;
-            std::string add = ev.text.text;
-            auto chars = splitUtf8(*activeBuffer);
-            auto newChars = splitUtf8(add);
-            for (auto& c : newChars) {
-              if (chars.size() < activeMaxLen) { *activeBuffer += c; chars.push_back(c); }
-            }
-          }
+          // Accumulate only; insertion at the caret happens in the editing
+          // block below so typing, paste and selection share one path.
+          if (activeBuffer) textInput += ev.text.text;
           break;
-        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_DOWN: {
           // Holding a key down must not walk back several screens or resubmit:
-          // ignore auto-repeat for everything except Backspace editing.
+          // ignore auto-repeat for everything except Backspace and caret keys.
+          bool ctrl = (ev.key.mod & SDL_KMOD_CTRL) != 0;
           if (ev.key.key == SDLK_BACKSPACE) keyBackspace = true;
+          else if (ev.key.key == SDLK_LEFT) keyLeft = true;
+          else if (ev.key.key == SDLK_RIGHT) keyRight = true;
+          else if (ev.key.key == SDLK_HOME) keyHome = true;
+          else if (ev.key.key == SDLK_END) keyEnd = true;
+          else if (!ev.key.repeat && ctrl && ev.key.key == SDLK_V) keyPaste = true;
+          else if (!ev.key.repeat && ctrl && ev.key.key == SDLK_C) keyCopy = true;
+          else if (!ev.key.repeat && ctrl && ev.key.key == SDLK_X) keyCut = true;
+          else if (!ev.key.repeat && ctrl && ev.key.key == SDLK_A) keySelectAll = true;
           else if (!ev.key.repeat && (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER)) keyEnter = true;
           else if (!ev.key.repeat && ev.key.key == SDLK_ESCAPE) keyEscape = true;
           else if (!ev.key.repeat && ev.key.key == SDLK_DELETE) keyDelete = true;
           break;
+        }
         default:
           break;
       }
     }
-    // Keyboard editing for the active text field.
+    // Keyboard editing for the active text field, with a caret and selection
+    // measured in codepoints. Mouse placement happens in textField().
     if (activeBuffer) {
-      if (keyBackspace) {
-        auto chars = splitUtf8(*activeBuffer);
-        if (!chars.empty()) {
-          chars.pop_back();
-          activeBuffer->clear();
-          for (auto& c : chars) *activeBuffer += c;
+      std::string& buf = *activeBuffer;
+      auto chars = splitUtf8(buf);
+      int n = (int)chars.size();
+      if (caretPos < 0) caretPos = n;
+      caretPos = std::clamp(caretPos, 0, n);
+      if (selAnchorPos > n) selAnchorPos = n;
+      bool ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+      bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+      auto rebuild = [&]() {
+        buf.clear();
+        for (auto& c : chars) buf += c;
+      };
+      auto selRange = [&]() -> std::pair<int, int> {
+        if (selAnchorPos < 0 || selAnchorPos == caretPos) return {caretPos, caretPos};
+        return {std::min(selAnchorPos, caretPos), std::max(selAnchorPos, caretPos)};
+      };
+      auto joined = [&](int lo, int hi) {
+        std::string s;
+        for (int i = lo; i < hi && i < (int)chars.size(); i++) s += chars[i];
+        return s;
+      };
+      auto eraseSelection = [&]() -> bool {
+        auto [lo, hi] = selRange();
+        if (lo == hi) return false;
+        chars.erase(chars.begin() + lo, chars.begin() + hi);
+        caretPos = lo;
+        selAnchorPos = -1;
+        rebuild();
+        return true;
+      };
+      auto insertText = [&](const std::string& text) {
+        // Replace the selection, then insert sanitized codepoints at the caret.
+        eraseSelection();
+        int at = caretPos;
+        int inserted = 0;
+        for (auto& ch : splitUtf8(text)) {
+          if (ch.size() == 1 && (unsigned char)ch[0] < 0x20) continue;
+          if (!ch.empty() && (unsigned char)ch[0] == 0x7F) continue;
+          if ((int)chars.size() >= (int)activeMaxLen) break;
+          chars.insert(chars.begin() + at, ch);
+          at++;
+          inserted++;
+        }
+        (void)inserted;
+        caretPos = at;
+        selAnchorPos = -1;
+        rebuild();
+      };
+      if (keySelectAll) {
+        selAnchorPos = 0;
+        caretPos = (int)chars.size();
+      }
+      if (keyCopy || keyCut) {
+        auto [lo, hi] = selRange();
+        std::string sel = (lo != hi) ? joined(lo, hi) : buf;
+        if (!sel.empty()) SDL_SetClipboardText(sel.c_str());
+        if (keyCut) eraseSelection();
+      }
+      if (keyPaste) {
+        if (char* clip = SDL_GetClipboardText()) {
+          std::string text = clip;
+          SDL_free(clip);
+          insertText(text);
         }
       }
+      if (!textInput.empty()) {
+        insertText(textInput);
+        textInput.clear();
+      }
+      if (keyBackspace) {
+        if (!eraseSelection() && caretPos > 0) {
+          chars.erase(chars.begin() + caretPos - 1);
+          caretPos--;
+          rebuild();
+        }
+      }
+      if (keyDelete) {
+        if (!eraseSelection() && caretPos < (int)chars.size()) {
+          chars.erase(chars.begin() + caretPos);
+          rebuild();
+        }
+      }
+      auto extendAnchor = [&]() {
+        if (shiftHeld && selAnchorPos < 0) selAnchorPos = caretPos;
+      };
+      auto wordLeft = [&]() {
+        int i = caretPos;
+        while (i > 0 && chars[i - 1] == " ") i--;
+        while (i > 0 && chars[i - 1] != " ") i--;
+        return i;
+      };
+      auto wordRight = [&]() {
+        int i = caretPos;
+        int sz = (int)chars.size();
+        while (i < sz && chars[i] != " ") i++;
+        while (i < sz && chars[i] == " ") i++;
+        return i;
+      };
+      if (keyLeft && !shiftHeld && selAnchorPos >= 0) {
+        caretPos = selRange().first;
+        selAnchorPos = -1;
+      } else if (keyLeft) {
+        extendAnchor();
+        caretPos = ctrlHeld ? wordLeft() : std::max(0, caretPos - 1);
+      }
+      if (keyRight && !shiftHeld && selAnchorPos >= 0) {
+        caretPos = selRange().second;
+        selAnchorPos = -1;
+      } else if (keyRight) {
+        extendAnchor();
+        caretPos = ctrlHeld ? wordRight() : std::min((int)chars.size(), caretPos + 1);
+      }
+      if (keyHome) {
+        extendAnchor();
+        caretPos = 0;
+      }
+      if (keyEnd) {
+        extendAnchor();
+        caretPos = (int)chars.size();
+      }
+      if (selAnchorPos == caretPos) selAnchorPos = -1;
+      caretPos = std::clamp(caretPos, 0, (int)chars.size());
       if (keyEnter && activeSubmit) {
         auto fn = activeSubmit;
         fn();
@@ -1019,11 +1156,19 @@ int App::run() {
         activeFieldId.clear();
         activeBuffer = nullptr;
         activeSubmit = nullptr;
+        caretPos = -1;
+        selAnchorPos = -1;
+        fieldDragging = false;
         SDL_StopTextInput(window);
         SDL_StartTextInput(window);
       }
-    } else if (keyEscape) {
-      if (dialog != Dialog::None) goBack();
+    } else {
+      caretPos = -1;
+      selAnchorPos = -1;
+      fieldDragging = false;
+      if (keyEscape) {
+        if (dialog != Dialog::None) goBack();
+      }
     }
 
     // Mouse in design coordinates (shell space, matching this frame's transform).

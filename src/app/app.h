@@ -81,12 +81,24 @@ class App {
   bool mouseClicked = false; // mouseUp over the same widget? checked via widgets
   bool rightUpThisFrame = false;
   bool keyBackspace = false, keyEnter = false, keyEscape = false, keyDelete = false;
+  bool keyPaste = false, keyCopy = false, keyCut = false, keySelectAll = false;
+  bool keyLeft = false, keyRight = false, keyHome = false, keyEnd = false;
+  // Pointer cursor state, rebuilt every frame during drawing.
+  bool hoverPointer = false;
+  bool hoverTextCursor = false;
+  int cursorShown = -1; // 0 arrow, 1 pointer, 2 text caret
+  SDL_Cursor* cursorArrow = nullptr;
+  SDL_Cursor* cursorPointer = nullptr;
+  SDL_Cursor* cursorText = nullptr;
   std::string textInput;
   int uiLayer = 0; // 0 = screen, 1 = dialog; clicks only apply to the topmost layer
 
   // Text editing.
   std::string activeFieldId;
   std::string* activeBuffer = nullptr;
+  int caretPos = -1;     // caret as codepoint index into activeBuffer (-1 = end)
+  int selAnchorPos = -1; // selection anchor codepoint index (-1 = no selection)
+  bool fieldDragging = false; // mouse held down in the active field (dragging caret/selection)
   size_t activeMaxLen = 64;
   std::function<void()> activeSubmit;
 
@@ -95,6 +107,9 @@ class App {
   bool bibleOpen = false;
   int biblePage = 0;
   float bibleScroll = 0;
+  std::string bibleSearch;
+  std::string bibleSearchLast;
+  std::string modsSearch;
   float wheelDelta = 0;
   Dialog dialog = Dialog::None;
   bool dialogJustOpened = false;
@@ -200,7 +215,7 @@ void drawBible(App& app);
 void drawPressOverlay(App& app, const Rect& r, float radius);
 bool textField(App& app, const std::string& id, const Rect& r, std::string& value, size_t maxLen = 64,
                float fontSize = 25, const Color& bg = Color::hex(0xeeffaa), const Color& edge = Color::hex(0x889955),
-               bool centered = false, bool shadowed = false);
+               bool centered = false, bool shadowed = false, const std::string& placeholder = "");
 void drawPanel(App& app, const Rect& r, const Color& bg, float radius, float border, const Color& borderColor);
 void drawBackdropImage(App& app, const std::string& imagePath);
 

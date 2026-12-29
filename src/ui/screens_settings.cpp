@@ -50,9 +50,20 @@ void drawSettings(App& app) {
   if (!pmods.empty()) {
     p.text("Interface mods", gx, y, 28, true, theme::olive, 36);
     y += 42;
+    // Filter long mod lists (deck-building and similar mods) by searching
+    // names/ids as you type.
+    textField(app, "settings.modsSearch", Rect{gx, y, 700, 36}, app.modsSearch, 64, 22, theme::input, theme::olive, false, false, "Search mods");
+    y += 44;
+    std::string mq = toLower(app.modsSearch);
     for (auto& id : pmods) {
       const ModInfo* m = app.data.mod(id);
       if (!m) continue;
+      if (!app.modsSearch.empty() &&
+          toLower(m->name).find(mq) == std::string::npos &&
+          m->name.find(app.modsSearch) == std::string::npos &&
+          toLower(m->id).find(mq) == std::string::npos &&
+          m->id.find(app.modsSearch) == std::string::npos)
+        continue;
       bool on = std::find(app.data.playerMods().begin(), app.data.playerMods().end(), id) != app.data.playerMods().end();
       Rect row{gx, y, 700, 38};
       p.rect(row.x, row.y, row.w, row.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);

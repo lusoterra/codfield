@@ -102,7 +102,7 @@ static void drawCurseBubble(App& app, const std::string& curse, float x, float y
   p.image(art, x + 15, y + 29, 60, 32);
   p.rect(x + 90, y + 5, 205, 33, theme::mintPale, 5);
   p.rect(x + 91, y + 6, 203, 31, Color(0, 0, 0, 0), 4, 1, theme::page);
-  p.text(app.data.text("curseNames", curse), x + 97, y + 5, 20, true, col, 34, Align::Left, 192, true);
+  p.text(app.data.text("curseNames", curse), x + 97, y + 5, 20, true, col, 34, Align::Left, 192, true, false, theme::neutral);
   p.rect(x + 90, y + 39, 205, 46, theme::mintPale, 5);
   std::string desc = replaceAllStr(highlightElements(app, app.data.text("curseDescriptions", curse)), "<br>", "\n");
   p.pushClip(x + 90, y + 39, 205, 46);
@@ -238,10 +238,23 @@ static void drawCatalogPage(App& app, const std::string& catKey, float contentX,
     if (!c.modes.empty() && std::find(c.modes.begin(), c.modes.end(), mode) == c.modes.end()) return false;
     return std::find(setup.hiddenCards.begin(), setup.hiddenCards.end(), c.key) == setup.hiddenCards.end();
   };
+  // With a search query, match card names/keys across every category
+  // (deck-building and similar mods bury cards deep in the catalog);
+  // without one, show the current category page as before.
+  std::string query = app.bibleSearch;
+  std::string queryLower = toLower(query);
+  bool searching = !query.empty();
   std::vector<const ItemDef*> items;
   for (auto& c : app.data.cards()) {
-    if (c.shownCategory() != catKey) continue;
+    if (!searching && c.shownCategory() != catKey) continue;
     if (!itemAvailable(app, c)) continue;
+    if (searching) {
+      bool hit = toLower(c.name).find(queryLower) != std::string::npos ||
+                 c.name.find(query) != std::string::npos ||
+                 toLower(c.key).find(queryLower) != std::string::npos ||
+                 c.key.find(query) != std::string::npos;
+      if (!hit) continue;
+    }
     items.push_back(&c);
   }
   // Lay the tiles out in wrapping rows.
@@ -286,6 +299,9 @@ static void drawCatalogPage(App& app, const std::string& catKey, float contentX,
     Texture img = app.images.asset(app.data.itemImagePath(*t.item));
     p.image(img, r.x, r.y, 80, 80);
     if (app.hover(r) && r.y >= regionTop - 80 && r.y + 80 <= contentY + 630 + 80) hovered = t.item->id;
+  }
+  if (tiles.empty()) {
+    p.text("No cards found", contentX + 10, regionTop + 16, 22, false, theme::text, 30);
   }
   y = regionTop + tilesH + 10 - scroll;
   for (auto& k : notes) {
@@ -352,6 +368,16 @@ void drawBible(App& app) {
   else if (page == "curses") drawCursesPage(app, cx, cy, app.bibleScroll, wheel);
   else drawCatalogPage(app, page, cx, cy, app.bibleScroll, wheel);
   p.popClip();
+
+  // Card search on catalog pages (also covers cards added by mods).
+  if (page != "elements" && page != "curses") {
+    Rect sf{cx + cw - 390, cy, 390, 36};
+    textField(app, "bible.search", sf, app.bibleSearch, 64, 22, theme::input, theme::olive, false, false, "Search cards");
+    if (app.bibleSearch != app.bibleSearchLast) {
+      app.bibleSearchLast = app.bibleSearch;
+      app.bibleScroll = 0;
+    }
+  }
 }
 
 } // namespace gf
