@@ -62,15 +62,19 @@ useful for tests), `--screenshot FILE --frames N` for capture tests.
 - Training battles against server bots: dealing, event playback with the original timing,
   card selection and combinations, targeting, commands, miracles, exchanges, offer
   prompts, damage/stat/curse/guardian effects with sounds, defeat/victory and reset.
+- Bible / reference overlay: elements and curses explanations, item catalogs grouped like
+  the original with hover previews, gift/appearance rates and notes.
+- Home, mode menu, training room, settings, language picker, server selector, Bible,
+  volume control, interface-mod toggles and all 10 bundled game languages.
 - Data-only mods: cards, card patches, hidden cards, added modes, rules, texts and colors
   from `/mods.json` and the room `setup`; client-code mods (`client.tsx`) are not run.
 
 ## Not yet
 
 - Official server modes other than Training.
-- Private rooms, lobbies, duel matchmaking, chat, records, Bible/reference pages.
-- Some rarer animations/effects (darkness/fog clip transitions, exact CSS easing) and some
-  reference tooltips.
+- Private rooms, lobbies, duel matchmaking, chat, records.
+- Some rarer animations/effects (darkness/fog clip transitions, exact CSS easing) and
+  roster curse/guardian tooltips.
 - Touch/phone layouts.
 
 ## Assets

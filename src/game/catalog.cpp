@@ -262,13 +262,13 @@ void GameData::setMods(const ojson& modsJson) {
       std::string base = jstr(it.value(), "base");
       int idx = 0;
       for (auto& c : categories_) if (c.key == base) idx = c.index;
-      categories_.push_back({it.key(), idx, base});
+      categories_.push_back({it.key(), idx, base, jstr(it.value(), "mod")});
     }
   }
   if (modsJson.contains("curses") && modsJson["curses"].is_object()) {
     for (auto it = modsJson["curses"].begin(); it != modsJson["curses"].end(); ++it) {
       if (curse(it.key())) continue;
-      curses_.push_back({it.key(), (int)curses_.size(), jstr(it.value(), "color"), jbool(it.value(), "mild")});
+      curses_.push_back({it.key(), (int)curses_.size(), jstr(it.value(), "color"), jbool(it.value(), "mild"), jstr(it.value(), "mod")});
     }
   }
   if (modsJson.contains("elements") && modsJson["elements"].is_object()) {
@@ -282,13 +282,14 @@ void GameData::setMods(const ojson& modsJson) {
         e.defendedBy = jstrs(it.value(), "defendedBy");
       }
       e.defends = jstrs(it.value(), "defends");
+      e.mod = jstr(it.value(), "mod");
       elements_.push_back(e);
     }
   }
   if (modsJson.contains("guardians") && modsJson["guardians"].is_object()) {
     for (auto it = modsJson["guardians"].begin(); it != modsJson["guardians"].end(); ++it) {
       if (guardian(it.key())) continue;
-      guardians_.push_back({it.key(), (int)guardians_.size(), jstr(it.value(), "color")});
+      guardians_.push_back({it.key(), (int)guardians_.size(), jstr(it.value(), "color"), jstr(it.value(), "mod")});
     }
   }
   if (modsJson.contains("abilities") && modsJson["abilities"].is_object()) {

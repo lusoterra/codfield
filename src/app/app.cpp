@@ -130,11 +130,12 @@ void App::closeDialog() {
 }
 
 bool App::canGoBack() const {
-  return !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
+  return bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
 }
 
 void App::goBack() {
   play("click");
+  if (bibleOpen) { bibleOpen = false; wheelDelta = 0; return; }
   if (dialog != Dialog::None) { closeDialog(); return; }
   if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
   if (screen == Screen::Battle) {
@@ -189,6 +190,14 @@ void App::submitName(const std::string& rawName) {
     autoStartPending = true;
     chooseModeCard("training");
   }
+}
+
+void App::toggleBible() {
+  play("click");
+  if (dialog != Dialog::None) closeDialog();
+  bibleOpen = !bibleOpen;
+  wheelDelta = 0;
+  if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
 }
 
 void App::toggleSettings() {
@@ -797,7 +806,8 @@ void App::drawTopBar() {
   }
   // Title.
   std::string title;
-  if (screen == Screen::Settings) title = data.text("settings", "settings");
+  if (bibleOpen) title = data.text("reference", "reference");
+  else if (screen == Screen::Settings) title = data.text("settings", "settings");
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
   // Doom counter (G.F.) shown during a battle.
@@ -816,7 +826,7 @@ void App::drawTopBar() {
   // Reference button on the right.
   Rect rb{880, 0, 200, 30};
   face(rb, icons::REFERENCE_ICON, data.text("reference", "reference"), false);
-  if (clicked(rb)) { play("click"); showToast("The Bible is not implemented yet.", 2.0); }
+  if (clicked(rb)) { toggleBible(); }
   (void)settingsOrHome;
 }
 
@@ -884,19 +894,23 @@ void App::draw() {
   // Body content clipped to the body region.
   p.pushClip(0, 30, 1080, 660);
   uiLayer = 0;
-  switch (screen) {
-    case Screen::Home: drawHome(*this); break;
-    case Screen::Menu: drawMenu(*this); break;
-    case Screen::Training: drawTraining(*this); break;
-    case Screen::Battle: drawBattleScreen(*this); break;
-    case Screen::Settings: drawSettings(*this); break;
+  if (bibleOpen) {
+    drawBible(*this);
+  } else {
+    switch (screen) {
+      case Screen::Home: drawHome(*this); break;
+      case Screen::Menu: drawMenu(*this); break;
+      case Screen::Training: drawTraining(*this); break;
+      case Screen::Battle: drawBattleScreen(*this); break;
+      case Screen::Settings: drawSettings(*this); break;
+    }
   }
   p.popClip();
 
   drawTopBar();
   drawBottomBar();
 
-  if (dialog != Dialog::None) {
+  if (dialog != Dialog::None && !bibleOpen) {
     uiLayer = 1;
     drawDialogs();
     uiLayer = 0;
@@ -938,6 +952,7 @@ int App::run() {
           if (ev.button.button == SDL_BUTTON_RIGHT) rightUpThisFrame = true;
           break;
         case SDL_EVENT_MOUSE_WHEEL:
+          wheelDelta += ev.wheel.y;
           break;
         case SDL_EVENT_TEXT_INPUT:
           if (activeBuffer) {

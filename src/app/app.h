@@ -92,6 +92,10 @@ class App {
 
   // UI state.
   Screen screen = Screen::Home;
+  bool bibleOpen = false;
+  int biblePage = 0;
+  float bibleScroll = 0;
+  float wheelDelta = 0;
   Dialog dialog = Dialog::None;
   bool dialogJustOpened = false;
   std::string toast;
@@ -154,6 +158,7 @@ class App {
   void startTraining();
   void resetGame();
   void toggleSettings();
+  void toggleBible();
   void openDialog(Dialog d);
   void closeDialog();
 
@@ -189,6 +194,7 @@ void drawMenu(App& app);
 void drawTraining(App& app);
 void drawBattleScreen(App& app);
 void drawSettings(App& app);
+void drawBible(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

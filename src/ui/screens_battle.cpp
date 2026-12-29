@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "game/engine.h"
+#include "ui/bubble.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
 
@@ -42,16 +43,6 @@ static float cardOffset(int count, int index) {
 }
 
 // ---------------------------------------------------------------- item summary / bubble
-
-struct BubbleOpts {
-  bool disguised = false;
-  int showDamage = -1;
-  bool showAttackDamage = false;
-  int hitRateOverride = -1;
-  int mpBoost = 0;
-  int cpTaken = 0;
-  std::string counterCurse;
-};
 
 struct ItemSummary {
   std::string primary, secondary, markup;
@@ -140,7 +131,7 @@ static ItemSummary summarizeItem(const GameData& d, const ItemDef& item, const B
   return s;
 }
 
-static void drawItemBubble(App& app, const ItemDef& item, float bx, float by, const BubbleOpts* o = nullptr, float alpha = 1.0f) {
+void drawItemBubble(App& app, const ItemDef& item, float bx, float by, const BubbleOpts* o, float alpha) {
   auto& p = app.p;
   BubbleOpts opts = o ? *o : BubbleOpts{};
   ItemSummary sum = summarizeItem(app.data, item, opts);

@@ -176,10 +176,10 @@ struct RoomSetup {
 };
 
 struct LangInfo { std::string key; int index = 0; std::string name; };
-struct CategoryDef { std::string key; int index = 0; std::string base; };
-struct CurseDef { std::string key; int index = 0; std::string color; bool mild = false; };
-struct ElementDef { std::string key; int index = 0; std::string color; std::vector<std::string> defendedBy; std::vector<std::string> defends; bool hasDefendedBy = false; };
-struct GuardianDef { std::string key; int index = 0; std::string color; };
+struct CategoryDef { std::string key; int index = 0; std::string base; std::string mod; };
+struct CurseDef { std::string key; int index = 0; std::string color; bool mild = false; std::string mod; };
+struct ElementDef { std::string key; int index = 0; std::string color; std::vector<std::string> defendedBy; std::vector<std::string> defends; bool hasDefendedBy = false; std::string mod; };
+struct GuardianDef { std::string key; int index = 0; std::string color; std::string mod; };
 struct AbilityDef { std::string key; std::string base; bool passive = false; };
 
 struct ModSettingDef {

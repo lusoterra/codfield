@@ -51,6 +51,10 @@ class GameData {
   static const std::vector<std::string>& allLanguageKeys();
 
   // Mods and modes.
+  const std::vector<CategoryDef>& categories() const { return categories_; }
+  const std::vector<CurseDef>& curses() const { return curses_; }
+  const std::vector<ElementDef>& elements() const { return elements_; }
+  const std::vector<GuardianDef>& guardians() const { return guardians_; }
   const std::vector<ModInfo>& mods() const { return mods_; }
   const ModInfo* mod(const std::string& id) const;
   const std::vector<ModeInfo>& modes() const { return modes_; }

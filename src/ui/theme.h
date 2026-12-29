@@ -60,6 +60,8 @@ inline const Color mintLight = Color::hex(0xeeffee);
 inline const Color magentaPale = Color::hex(0xffeeff);
 inline const Color roseTint = Color::hex(0xeeaaaa);
 inline const Color goldBorder = Color::hex(0xbbbb77);
+inline const Color chatGreen = Color::hex(0xeeffbf);
+inline const Color noteGreen = Color::hex(0xf4ffdd);
 inline const Color dim(0, 0, 0, 0.75f);
 
 Color teamGround(int team);
