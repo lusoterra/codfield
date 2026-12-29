@@ -42,7 +42,9 @@ class VkRenderer {
   void endFrame();
   void waitIdle();
   void notifyResize();
-  bool recreateSwapchain();
+  // force=true rebuilds even when the pixel size looks unchanged (e.g. after
+  // VK_ERROR_OUT_OF_DATE at the same size, or a partial earlier failure).
+  bool recreateSwapchain(bool force = false);
 
   VkExtent2D extent() const { return extent_; }
   bool frameActive() const { return frameActive_; }
@@ -95,12 +97,19 @@ class VkRenderer {
     std::vector<uint8_t> data;
   };
   void flushUploads();
+  void destroyBuffer(VkBuffer& buf, VkDeviceMemory& mem);
+  // Recreates the frame fence in signaled state after a begin/submit failure
+  // left it unsignaled, so the next vkWaitForFences cannot hang forever.
+  void resetFenceSignaled();
   Texture createTextureInternal(int w, int h, int bytesPerPixel, VkFormat format);
   void queueUpload(Texture t, int x, int y, int w, int h, const void* data, size_t size);
   std::vector<PendingUpload> uploads_;
+  std::vector<VkDeviceSize> uploadOffsets_;
   VkBuffer staging_ = VK_NULL_HANDLE;
   VkDeviceMemory stagingMem_ = VK_NULL_HANDLE;
   VkDeviceSize stagingCap_ = 0;
+  VkCommandBuffer uploadCmd_ = VK_NULL_HANDLE;
+  bool uploadCmdPending_ = false; // freed at the next flush (past the frame fence)
 
   SDL_Window* window_ = nullptr;
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -137,6 +146,7 @@ class VkRenderer {
   uint32_t frame_ = 0;
   bool frameActive_ = false;
   bool swapDirty_ = false;
+  bool swapchainReady_ = false; // swapchain + render pass + framebuffers all built
   float dpiScale_ = 1.0f;
 
   std::vector<Tex> textures_;

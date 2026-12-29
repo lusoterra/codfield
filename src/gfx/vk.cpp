@@ -21,6 +21,7 @@ bool VkRenderer::init(SDL_Window* window, std::string* error) {
   if (!createSwapchain()) { if (error) *error = lastError; return false; }
   if (!createRenderPass()) { if (error) *error = lastError; return false; }
   if (!createFramebuffers()) { if (error) *error = lastError; return false; }
+  swapchainReady_ = true;
   if (!createPipeline()) { if (error) *error = lastError; return false; }
   if (!createCommandBuffers()) { if (error) *error = lastError; return false; }
   if (!createSync()) { if (error) *error = lastError; return false; }
@@ -268,7 +269,11 @@ bool VkRenderer::createRenderPass() {
 }
 
 bool VkRenderer::createPipeline() {
-  VkShaderModule vert, frag;
+  // Safe to call again after swapchain recreation (the surface format, and
+  // therefore the render pass, may have changed; the old pipeline is invalid).
+  if (pipeline_) { vkDestroyPipeline(dev_, pipeline_, nullptr); pipeline_ = VK_NULL_HANDLE; }
+  if (pipelineLayout_) { vkDestroyPipelineLayout(dev_, pipelineLayout_, nullptr); pipelineLayout_ = VK_NULL_HANDLE; }
+  VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
   auto makeMod = [&](const uint8_t* data, size_t size, VkShaderModule& out) {
     VkShaderModuleCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -277,7 +282,10 @@ bool VkRenderer::createPipeline() {
     return vkCreateShaderModule(dev_, &ci, nullptr, &out) == VK_SUCCESS;
   };
   if (!makeMod(kVertSpv, kVertSpvSize, vert) || !makeMod(kFragSpv, kFragSpvSize, frag)) {
-    lastError = "shader module failed"; return false;
+    lastError = "shader module failed";
+    if (vert) vkDestroyShaderModule(dev_, vert, nullptr);
+    if (frag) vkDestroyShaderModule(dev_, frag, nullptr);
+    return false;
   }
   VkPipelineShaderStageCreateInfo stages[2]{};
   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -350,7 +358,10 @@ bool VkRenderer::createPipeline() {
   pl.pushConstantRangeCount = 1;
   pl.pPushConstantRanges = &pcr;
   if (vkCreatePipelineLayout(dev_, &pl, nullptr, &pipelineLayout_) != VK_SUCCESS) {
-    lastError = "pipeline layout failed"; return false;
+    lastError = "pipeline layout failed";
+    vkDestroyShaderModule(dev_, vert, nullptr);
+    vkDestroyShaderModule(dev_, frag, nullptr);
+    return false;
   }
   VkGraphicsPipelineCreateInfo ci{};
   ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -410,6 +421,21 @@ uint32_t VkRenderer::findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags pro
   return 0;
 }
 
+void VkRenderer::destroyBuffer(VkBuffer& buf, VkDeviceMemory& mem) {
+  if (buf) vkDestroyBuffer(dev_, buf, nullptr);
+  if (mem) vkFreeMemory(dev_, mem, nullptr);
+  buf = VK_NULL_HANDLE;
+  mem = VK_NULL_HANDLE;
+}
+
+void VkRenderer::resetFenceSignaled() {
+  if (fence_) vkDestroyFence(dev_, fence_, nullptr);
+  fence_ = VK_NULL_HANDLE;
+  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+  vkCreateFence(dev_, &fi, nullptr, &fence_);
+}
+
 bool VkRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
                               VkBuffer& buf, VkDeviceMemory& mem) {
   VkBufferCreateInfo ci{};
@@ -417,15 +443,23 @@ bool VkRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMem
   ci.size = size;
   ci.usage = usage;
   ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  if (vkCreateBuffer(dev_, &ci, nullptr, &buf) != VK_SUCCESS) return false;
+  VkBuffer nb = VK_NULL_HANDLE;
+  if (vkCreateBuffer(dev_, &ci, nullptr, &nb) != VK_SUCCESS) return false;
   VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(dev_, buf, &req);
+  vkGetBufferMemoryRequirements(dev_, nb, &req);
   VkMemoryAllocateInfo ai{};
   ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   ai.allocationSize = req.size;
   ai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
-  if (vkAllocateMemory(dev_, &ai, nullptr, &mem) != VK_SUCCESS) return false;
-  vkBindBufferMemory(dev_, buf, mem, 0);
+  VkDeviceMemory nm = VK_NULL_HANDLE;
+  if (vkAllocateMemory(dev_, &ai, nullptr, &nm) != VK_SUCCESS) { vkDestroyBuffer(dev_, nb, nullptr); return false; }
+  if (vkBindBufferMemory(dev_, nb, nm, 0) != VK_SUCCESS) {
+    vkFreeMemory(dev_, nm, nullptr);
+    vkDestroyBuffer(dev_, nb, nullptr);
+    return false;
+  }
+  buf = nb;
+  mem = nm;
   return true;
 }
 
@@ -476,7 +510,11 @@ Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format
     type = findMemoryType(req.memoryTypeBits, 0);
   ai.memoryTypeIndex = type;
   if (vkAllocateMemory(dev_, &ai, nullptr, &tex.mem) != VK_SUCCESS) { vkDestroyImage(dev_, tex.image, nullptr); return kNoTexture; }
-  vkBindImageMemory(dev_, tex.image, tex.mem, 0);
+  if (vkBindImageMemory(dev_, tex.image, tex.mem, 0) != VK_SUCCESS) {
+    vkFreeMemory(dev_, tex.mem, nullptr);
+    vkDestroyImage(dev_, tex.image, nullptr);
+    return kNoTexture;
+  }
 
   VkImageViewCreateInfo vi{};
   vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -490,14 +528,20 @@ Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format
     vi.components.a = VK_COMPONENT_SWIZZLE_R;
   }
   vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  if (vkCreateImageView(dev_, &vi, nullptr, &tex.view) != VK_SUCCESS) return kNoTexture;
+  auto failTex = [&]() {
+    if (tex.view) vkDestroyImageView(dev_, tex.view, nullptr);
+    if (tex.mem) vkFreeMemory(dev_, tex.mem, nullptr);
+    if (tex.image) vkDestroyImage(dev_, tex.image, nullptr);
+    return kNoTexture;
+  };
+  if (vkCreateImageView(dev_, &vi, nullptr, &tex.view) != VK_SUCCESS) return failTex();
 
   VkDescriptorSetAllocateInfo dsai{};
   dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
   dsai.descriptorPool = descPool_;
   dsai.descriptorSetCount = 1;
   dsai.pSetLayouts = &setLayout_;
-  if (vkAllocateDescriptorSets(dev_, &dsai, &tex.set) != VK_SUCCESS) return kNoTexture;
+  if (vkAllocateDescriptorSets(dev_, &dsai, &tex.set) != VK_SUCCESS) return failTex();
   VkDescriptorImageInfo dii{sampler_, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet wd{};
   wd.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -523,15 +567,18 @@ void VkRenderer::queueUpload(Texture t, int x, int y, int w, int h, const void* 
 
 void VkRenderer::flushUploads() {
   if (uploads_.empty()) return;
-  // Lay all uploads out in one staging buffer.
-  std::vector<VkDeviceSize> offsets(uploads_.size());
+  // Lay all uploads out in one staging buffer. Failures leave uploads_ queued
+  // for a retry on the next frame instead of submitting through bad handles.
+  uploadOffsets_.assign(uploads_.size(), 0);
+  std::vector<VkDeviceSize>& offsets = uploadOffsets_;
   VkDeviceSize total = 0;
   for (size_t i = 0; i < uploads_.size(); i++) {
     offsets[i] = total;
     total += (uploads_[i].data.size() + 15) & ~(VkDeviceSize)15;
   }
   if (total > stagingCap_) {
-    if (staging_) { vkDestroyBuffer(dev_, staging_, nullptr); vkFreeMemory(dev_, stagingMem_, nullptr); }
+    destroyBuffer(staging_, stagingMem_);
+    stagingCap_ = 0;
     VkDeviceSize cap = std::max(total, (VkDeviceSize)1024 * 1024);
     if (!createBuffer(cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging_, stagingMem_))
@@ -539,18 +586,25 @@ void VkRenderer::flushUploads() {
     stagingCap_ = cap;
   }
   void* mapped = nullptr;
-  vkMapMemory(dev_, stagingMem_, 0, total, 0, &mapped);
+  if (vkMapMemory(dev_, stagingMem_, 0, total, 0, &mapped) != VK_SUCCESS || !mapped) return;
   for (size_t i = 0; i < uploads_.size(); i++) memcpy((uint8_t*)mapped + offsets[i], uploads_[i].data.data(), uploads_[i].data.size());
   vkUnmapMemory(dev_, stagingMem_);
 
+  // The previous upload command buffer is complete by now: this flush runs in
+  // endFrame, after beginFrame waited for the fence of the frame that followed it.
+  if (uploadCmdPending_) {
+    vkFreeCommandBuffers(dev_, cmdPool_, 1, &uploadCmd_);
+    uploadCmd_ = VK_NULL_HANDLE;
+    uploadCmdPending_ = false;
+  }
   VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   cai.commandPool = cmdPool_;
   cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   cai.commandBufferCount = 1;
-  VkCommandBuffer cmd;
-  vkAllocateCommandBuffers(dev_, &cai, &cmd);
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  if (vkAllocateCommandBuffers(dev_, &cai, &cmd) != VK_SUCCESS) return;
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  vkBeginCommandBuffer(cmd, &bi);
+  if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) { vkFreeCommandBuffers(dev_, cmdPool_, 1, &cmd); return; }
   for (size_t i = 0; i < uploads_.size(); i++) {
     PendingUpload& up = uploads_[i];
     Tex& tex = textures_[up.tex];
@@ -576,9 +630,18 @@ void VkRenderer::flushUploads() {
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd;
-  vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
-  vkQueueWaitIdle(queue_);
-  vkFreeCommandBuffers(dev_, cmdPool_, 1, &cmd);
+  // No queue-wide wait here: this is submitted on the same queue immediately
+  // before the frame that samples the textures, so queue order guarantees the
+  // copies complete first. The staging buffer is only rewritten by the next
+  // flush, which happens after beginFrame has waited for this frame's fence.
+  VkResult sr = vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
+  if (sr != VK_SUCCESS) {
+    vkFreeCommandBuffers(dev_, cmdPool_, 1, &cmd);
+    return; // keep uploads queued for the next frame
+  }
+  // Freed at the next flush, once the intervening frame's fence has passed.
+  uploadCmd_ = cmd;
+  uploadCmdPending_ = true;
   uploads_.clear();
 }
 
@@ -656,11 +719,13 @@ void VkRenderer::waitIdle() {
 
 void VkRenderer::notifyResize() { swapDirty_ = true; }
 
-bool VkRenderer::recreateSwapchain() {
+bool VkRenderer::recreateSwapchain(bool force) {
   if (!dev_) return false;
   // SDL sends a size-changed event during window creation on Wayland even when the
-  // pixel size did not change; do not churn the swapchain in that case.
-  if (window_ && swapchain_) {
+  // pixel size did not change; do not churn the swapchain in that case. But only
+  // trust the unchanged-size shortcut when a full swapchain (with framebuffers)
+  // is actually ready, and never on a forced rebuild (same-size OUT_OF_DATE).
+  if (!force && swapchainReady_ && window_ && swapchain_) {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
     if (w > 0 && h > 0 && (uint32_t)w == extent_.width && (uint32_t)h == extent_.height) {
@@ -668,29 +733,41 @@ bool VkRenderer::recreateSwapchain() {
       return true;
     }
   }
+  swapchainReady_ = false;
   waitIdle();
   if (!createSwapchain()) return false;
   if (!createRenderPass()) return false;
   if (!createFramebuffers()) return false;
+  // The render pass (and possibly the surface format) changed, so the graphics
+  // pipeline built against the old one must be rebuilt too.
+  if (!createPipeline()) return false;
+  swapchainReady_ = true;
   swapDirty_ = false;
   return true;
 }
 
 bool VkRenderer::beginFrame(Color clear) {
   if (swapDirty_) { if (!recreateSwapchain()) return false; }
+  if (!swapchainReady_ || extent_.width == 0 || extent_.height == 0 || framebuffers_.empty()) {
+    swapDirty_ = true;
+    if (!recreateSwapchain(true)) return false;
+  }
   VkResult r = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
   if (r != VK_SUCCESS) return false;
   r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, semImageAvailable_, VK_NULL_HANDLE, &imageIndex_);
   if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-    if (!recreateSwapchain()) return false;
+    if (!recreateSwapchain(true)) return false;
     r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, semImageAvailable_, VK_NULL_HANDLE, &imageIndex_);
   }
   if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return false;
-  vkResetFences(dev_, 1, &fence_);
+  if (imageIndex_ >= framebuffers_.size()) { swapDirty_ = true; return false; }
+  // From here the fence gets reset; any failure must leave a signaled fence
+  // behind or the next vkWaitForFences would block forever.
+  if (vkResetFences(dev_, 1, &fence_) != VK_SUCCESS) { resetFenceSignaled(); return false; }
   VkCommandBuffer cmd = cmdBufs_[frame_ % cmdBufs_.size()];
-  vkResetCommandBuffer(cmd, 0);
+  if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) { resetFenceSignaled(); return false; }
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) return false;
+  if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) { resetFenceSignaled(); return false; }
 
   VkClearValue cv{};
   cv.color.float32[0] = clear.r; cv.color.float32[1] = clear.g; cv.color.float32[2] = clear.b; cv.color.float32[3] = clear.a;
@@ -719,11 +796,14 @@ bool VkRenderer::beginFrame(Color clear) {
   if (!screenshotPath_.empty()) {
     VkDeviceSize need = (VkDeviceSize)extent_.width * extent_.height * 4;
     if (need > readbackCap_) {
-      if (readbackBuf_) { vkDestroyBuffer(dev_, readbackBuf_, nullptr); vkFreeMemory(dev_, readbackMem_, nullptr); }
-  if (staging_) { vkDestroyBuffer(dev_, staging_, nullptr); vkFreeMemory(dev_, stagingMem_, nullptr); }
-      createBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readbackBuf_, readbackMem_);
-      readbackCap_ = need;
+      destroyBuffer(readbackBuf_, readbackMem_);
+      readbackCap_ = 0;
+      if (!createBuffer(need, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, readbackBuf_, readbackMem_)) {
+        screenshotPath_.clear(); // drop the request rather than copy into a bad buffer
+      } else {
+        readbackCap_ = need;
+      }
     }
   }
   return true;
@@ -732,29 +812,39 @@ bool VkRenderer::beginFrame(Color clear) {
 void VkRenderer::endFrame() {
   if (!frameActive_) return;
   VkCommandBuffer cmd = cmdBufs_[frame_ % cmdBufs_.size()];
-  bool shot = !screenshotPath_.empty();
+  VkDeviceSize shotBytes = (VkDeviceSize)extent_.width * extent_.height * 4;
+  bool shot = !screenshotPath_.empty() && readbackBuf_ != VK_NULL_HANDLE && readbackCap_ >= shotBytes;
   flushUploads();
 
+  bool drewVerts = false;
   if (!frameVerts_.empty()) {
     VkDeviceSize bytes = frameVerts_.size() * sizeof(Vertex);
+    bool vboOk = true;
     if (bytes > vboCap_) {
-      if (vbo_) { vkDestroyBuffer(dev_, vbo_, nullptr); vkFreeMemory(dev_, vboMem_, nullptr); }
+      destroyBuffer(vbo_, vboMem_);
+      vboCap_ = 0;
       VkDeviceSize cap = std::max(bytes, (VkDeviceSize)4 * 1024 * 1024);
-      createBuffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, vbo_, vboMem_);
-      vboCap_ = cap;
+      if (!createBuffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, vbo_, vboMem_)) {
+        vboOk = false;
+      } else {
+        vboCap_ = cap;
+      }
     }
     void* mapped = nullptr;
-    vkMapMemory(dev_, vboMem_, 0, bytes, 0, &mapped);
-    memcpy(mapped, frameVerts_.data(), (size_t)bytes);
-    vkUnmapMemory(dev_, vboMem_);
-    VkDeviceSize off = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &off);
-    for (auto& dc : frameCmds_) {
-      vkCmdSetScissor(cmd, 0, 1, &dc.scissor);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &textures_[dc.tex].set, 0, nullptr);
-      vkCmdDraw(cmd, dc.count, 1, dc.first, 0);
+    if (vboOk && vkMapMemory(dev_, vboMem_, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped) {
+      memcpy(mapped, frameVerts_.data(), (size_t)bytes);
+      vkUnmapMemory(dev_, vboMem_);
+      VkDeviceSize off = 0;
+      vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &off);
+      for (auto& dc : frameCmds_) {
+        vkCmdSetScissor(cmd, 0, 1, &dc.scissor);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &textures_[dc.tex].set, 0, nullptr);
+        vkCmdDraw(cmd, dc.count, 1, dc.first, 0);
+      }
+      drewVerts = true;
     }
+    (void)drewVerts;
   }
   vkCmdEndRenderPass(cmd);
   if (shot) {
@@ -781,24 +871,32 @@ void VkRenderer::endFrame() {
   si.pCommandBuffers = &cmd;
   si.signalSemaphoreCount = 1;
   si.pSignalSemaphores = &semRenderFinished_;
-  if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS) { frameActive_ = false; return; }
-  vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
-
+  if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS) {
+    // The fence was reset in beginFrame and will never be signaled by this
+    // failed submit; replace it so the next frame cannot hang waiting.
+    resetFenceSignaled();
+    frameActive_ = false;
+    return;
+  }
+  // Normally the fence is waited on at the next beginFrame. A screenshot must
+  // wait here because the readback is consumed on the CPU right away.
   if (shot) {
+    vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
     void* mapped = nullptr;
-    vkMapMemory(dev_, readbackMem_, 0, readbackCap_, 0, &mapped);
-    int w = (int)extent_.width, h = (int)extent_.height;
-    std::vector<uint8_t> rgba((size_t)w * h * 4);
-    const uint8_t* src = (const uint8_t*)mapped;
-    bool bgr = surfaceFormat_.format == VK_FORMAT_B8G8R8A8_UNORM || surfaceFormat_.format == VK_FORMAT_B8G8R8A8_SRGB;
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-      rgba[i * 4 + 0] = bgr ? src[i * 4 + 2] : src[i * 4 + 0];
-      rgba[i * 4 + 1] = src[i * 4 + 1];
-      rgba[i * 4 + 2] = bgr ? src[i * 4 + 0] : src[i * 4 + 2];
-      rgba[i * 4 + 3] = 255;
+    if (vkMapMemory(dev_, readbackMem_, 0, readbackCap_, 0, &mapped) == VK_SUCCESS && mapped) {
+      int w = (int)extent_.width, h = (int)extent_.height;
+      std::vector<uint8_t> rgba((size_t)w * h * 4);
+      const uint8_t* src = (const uint8_t*)mapped;
+      bool bgr = surfaceFormat_.format == VK_FORMAT_B8G8R8A8_UNORM || surfaceFormat_.format == VK_FORMAT_B8G8R8A8_SRGB;
+      for (size_t i = 0; i < (size_t)w * h; i++) {
+        rgba[i * 4 + 0] = bgr ? src[i * 4 + 2] : src[i * 4 + 0];
+        rgba[i * 4 + 1] = src[i * 4 + 1];
+        rgba[i * 4 + 2] = bgr ? src[i * 4 + 0] : src[i * 4 + 2];
+        rgba[i * 4 + 3] = 255;
+      }
+      vkUnmapMemory(dev_, readbackMem_);
+      stbi_write_png(screenshotPath_.c_str(), w, h, 4, rgba.data(), w * 4);
     }
-    vkUnmapMemory(dev_, readbackMem_);
-    stbi_write_png(screenshotPath_.c_str(), w, h, 4, rgba.data(), w * 4);
     screenshotPath_.clear();
   }
 
@@ -818,11 +916,15 @@ void VkRenderer::endFrame() {
 void VkRenderer::shutdown() {
   if (!dev_) return;
   waitIdle();
-  if (staging_) { vkDestroyBuffer(dev_, staging_, nullptr); vkFreeMemory(dev_, stagingMem_, nullptr); staging_ = VK_NULL_HANDLE; stagingMem_ = VK_NULL_HANDLE; stagingCap_ = 0; }
+  destroyBuffer(staging_, stagingMem_);
+  stagingCap_ = 0;
+  if (uploadCmd_) { vkFreeCommandBuffers(dev_, cmdPool_, 1, &uploadCmd_); uploadCmd_ = VK_NULL_HANDLE; uploadCmdPending_ = false; }
   uploads_.clear();
   for (size_t i = 1; i < textures_.size(); i++) destroyTexture((Texture)i);
   textures_.clear();
-  if (vbo_) { vkDestroyBuffer(dev_, vbo_, nullptr); vkFreeMemory(dev_, vboMem_, nullptr); }
+  destroyBuffer(vbo_, vboMem_);
+  vboCap_ = 0;
+  swapchainReady_ = false;
   // NOTE: the screenshot readback buffer is intentionally left for the driver to reclaim at
   // device destruction; destroying it after a copy crashes some software Vulkan drivers.
   for (auto fb : framebuffers_) vkDestroyFramebuffer(dev_, fb, nullptr);

@@ -878,17 +878,36 @@ void App::drawBottomBar() {
 
 // ---------------------------------------------------------------- frame
 
-void App::draw() {
-  if (!vk.beginFrame(theme::page)) return;
-
+// The 1080x720 design frame centered in the window, in physical pixels.
+// Shared by drawing and mouse mapping so they can never disagree. The CSS
+// scale is clamped to a small positive range: minimized/zero-size windows
+// must not produce a zero or negative transform.
+static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float& scale, float& ox, float& oy, float* dprOut = nullptr) {
   int wpt = 1, hpt = 1;
   SDL_GetWindowSize(window, &wpt, &hpt);
-  SDL_GetWindowSizeInPixels(window, &winPxW, &winPxH);
-  float dpr = (float)winPxW / std::max(1, wpt);
-  float cssScale = std::min({1.0f, (float)(wpt - 16) / 1080.0f, (float)(hpt - 16) / 720.0f});
-  frameScale = cssScale * dpr;
-  frameOriginX = (winPxW - 1080.0f * frameScale) * 0.5f;
-  frameOriginY = (winPxH - 720.0f * frameScale) * 0.5f;
+  SDL_GetWindowSizeInPixels(window, &pxW, &pxH);
+  float dpr = pxW > 0 && wpt > 0 ? (float)pxW / (float)wpt : 1.0f;
+  if (dprOut) *dprOut = dpr;
+  float cssScale = std::min({1.0f, std::max(0.05f, (float)(wpt - 16) / 1080.0f), std::max(0.05f, (float)(hpt - 16) / 720.0f)});
+  scale = cssScale * dpr;
+  ox = (pxW - 1080.0f * scale) * 0.5f;
+  oy = (pxH - 720.0f * scale) * 0.5f;
+}
+
+void App::draw() {
+  if (!vk.beginFrame(theme::page)) {
+    // A failed frame must still consume this frame's transient input, or a
+    // held Backspace/Enter/click would replay against later frames.
+    mouseUpThisFrame = false;
+    rightUpThisFrame = false;
+    dialogJustOpened = false;
+    keyBackspace = keyEnter = keyEscape = keyDelete = false;
+    textInput.clear();
+    sleepMs(16); // avoid a busy spin while the swapchain is unavailable
+    return;
+  }
+
+  computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY);
 
   p.beginFrame();
   p.setTransform(frameScale, frameOriginX, frameOriginY);
@@ -928,6 +947,7 @@ void App::draw() {
   }
 
   mouseUpThisFrame = false;
+  rightUpThisFrame = false;
   dialogJustOpened = false;
   keyBackspace = keyEnter = keyEscape = keyDelete = false;
   textInput.clear();
@@ -970,10 +990,12 @@ int App::run() {
           }
           break;
         case SDL_EVENT_KEY_DOWN:
+          // Holding a key down must not walk back several screens or resubmit:
+          // ignore auto-repeat for everything except Backspace editing.
           if (ev.key.key == SDLK_BACKSPACE) keyBackspace = true;
-          else if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) keyEnter = true;
-          else if (ev.key.key == SDLK_ESCAPE) keyEscape = true;
-          else if (ev.key.key == SDLK_DELETE) keyDelete = true;
+          else if (!ev.key.repeat && (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER)) keyEnter = true;
+          else if (!ev.key.repeat && ev.key.key == SDLK_ESCAPE) keyEscape = true;
+          else if (!ev.key.repeat && ev.key.key == SDLK_DELETE) keyDelete = true;
           break;
         default:
           break;
@@ -1009,14 +1031,8 @@ int App::run() {
     SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mwx, &mwy);
     mouseDown = (buttons & SDL_BUTTON_LMASK) != 0;
     {
-      int cw = 1, ch = 1;
-      SDL_GetWindowSize(window, &cw, &ch);
-      SDL_GetWindowSizeInPixels(window, &winPxW, &winPxH);
-      float dpr = (float)winPxW / std::max(1, cw);
-      float cssScale = std::min({1.0f, (float)(cw - 16) / 1080.0f, (float)(ch - 16) / 720.0f});
-      frameScale = cssScale * dpr;
-      frameOriginX = (winPxW - 1080.0f * frameScale) * 0.5f;
-      frameOriginY = (winPxH - 720.0f * frameScale) * 0.5f;
+      float dpr = 1.0f;
+      computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY, &dpr);
       float mpx = mwx * dpr, mpy = mwy * dpr;
       mx = (mpx - frameOriginX) / std::max(0.0001f, frameScale);
       my = (mpy - frameOriginY) / std::max(0.0001f, frameScale);
