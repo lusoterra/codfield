@@ -177,17 +177,26 @@ bool VkRenderer::createSwapchain() {
   ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
   ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   ci.clipped = VK_TRUE;
-  VkSwapchainKHR old = swapchain_;
+  // Destroy the previous swapchain before creating the new one. Wayland compositors
+  // (KWin with wp_fifo_manager_v1) terminate the connection if two swapchains exist
+  // for the same surface, and the Vulkan specification only allows a single swapchain
+  // per surface unless the old one is passed as oldSwapchain.
+  for (auto fb : framebuffers_) vkDestroyFramebuffer(dev_, fb, nullptr);
+  framebuffers_.clear();
+  for (auto v : swapViews_) vkDestroyImageView(dev_, v, nullptr);
+  swapViews_.clear();
+  swapImages_.clear();
+  if (swapchain_) {
+    vkDestroySwapchainKHR(dev_, swapchain_, nullptr);
+    swapchain_ = VK_NULL_HANDLE;
+  }
   if (vkCreateSwapchainKHR(dev_, &ci, nullptr, &swapchain_) != VK_SUCCESS) {
     lastError = "vkCreateSwapchainKHR failed"; return false;
   }
-  if (old) vkDestroySwapchainKHR(dev_, old, nullptr);
   uint32_t sc = 0;
   vkGetSwapchainImagesKHR(dev_, swapchain_, &sc, nullptr);
   swapImages_.resize(sc);
   vkGetSwapchainImagesKHR(dev_, swapchain_, &sc, swapImages_.data());
-  for (auto v : swapViews_) vkDestroyImageView(dev_, v, nullptr);
-  swapViews_.clear();
   for (auto img : swapImages_) {
     VkImageViewCreateInfo vi{};
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -651,6 +660,16 @@ void VkRenderer::notifyResize() { swapDirty_ = true; }
 
 bool VkRenderer::recreateSwapchain() {
   if (!dev_) return false;
+  // SDL sends a size-changed event during window creation on Wayland even when the
+  // pixel size did not change; do not churn the swapchain in that case.
+  if (window_ && swapchain_) {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(window_, &w, &h);
+    if (w > 0 && h > 0 && (uint32_t)w == extent_.width && (uint32_t)h == extent_.height) {
+      swapDirty_ = false;
+      return true;
+    }
+  }
   waitIdle();
   if (!createSwapchain()) return false;
   if (!createRenderPass()) return false;
