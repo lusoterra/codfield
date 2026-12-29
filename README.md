@@ -14,7 +14,9 @@ letterboxed desktop layout.
 
 Linux is the only supported platform for now. The desktop browser layout is
 used on purpose: the game frame is centered and scaled down when needed rather
-than filling the window.
+than filling the window. The client makes no network connections on first
+launch: it stays completely offline until you select godfield.net or a custom
+server in the Server menu.
 
 ## Features
 

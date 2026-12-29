@@ -67,6 +67,7 @@ Config loadConfig() {
     }
   }
   cfg.selectedServer = getStr("selectedServer", "official");
+  cfg.hasSelectedServer = j.contains("selectedServer") && j["selectedServer"].is_string();
   cfg.language = getStr("language", "");
   cfg.userName = getStr("userName", "");
   cfg.volume = (int)std::clamp<long long>(getInt("volume", 50), 0, 100);
@@ -90,7 +91,9 @@ bool saveConfigFile(const Config& cfg) {
   ojson servers = ojson::array();
   for (auto& s : cfg.servers) servers.push_back({{"id", s.id}, {"name", s.name}, {"url", s.url}});
   j["servers"] = servers;
-  j["selectedServer"] = cfg.selectedServer;
+  // Only persist a selection the user actually made: writing the default
+  // here would make a first install auto-connect on the next launch.
+  if (cfg.hasSelectedServer) j["selectedServer"] = cfg.selectedServer; else j.erase("selectedServer");
   if (!cfg.language.empty()) j["language"] = cfg.language; else j.erase("language");
   if (!cfg.userName.empty()) j["userName"] = cfg.userName; else j.erase("userName");
   j["volume"] = cfg.volume;

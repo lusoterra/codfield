@@ -35,8 +35,9 @@ void drawHome(App& app) {
     app.submitName(app.nameInput);
   }
 
-  // Connection feedback at the bottom of the page.
-  if (!app.authReady) {
+  // Connection feedback at the bottom of the page (not shown while offline
+  // on first launch, before any server was selected).
+  if (!app.authReady && app.serverChosen) {
     std::string msg;
     if (app.authFailed) msg = app.data.nativeText("app.serverSignInFailed") + app.authError;
     else msg = app.data.nativeText("app.connecting");

@@ -18,6 +18,7 @@ struct ServerEntry {
 struct Config {
   std::vector<ServerEntry> servers; // user-configured servers; the official one is built in
   std::string selectedServer = "official";
+  bool hasSelectedServer = false; // user explicitly picked a server at least once
   std::string language; // empty = automatic (environment)
   std::string userName;
   int volume = 50;

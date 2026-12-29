@@ -148,7 +148,13 @@ bool App::init(int argc, char** argv) {
     if (url == "official") initial = officialServer();
     else initial = ServerEntry{url, url, url, false};
   }
-  connectToServer(initial, false);
+  // No network on first launch: stay offline until the user picks a server
+  // in the Server menu (switchServer), unless they picked one before, passed
+  // --server, or asked for an automated training run.
+  bool connectNow = !opts.serverOverride.empty() || opts.autoEnter || opts.startTraining || config.hasSelectedServer;
+  server = initial;
+  server.url = normalizeUrl(server.url);
+  if (connectNow) connectToServer(initial, false);
 
   SDL_StartTextInput(window);
   startMs = monotonicMs();
@@ -253,6 +259,10 @@ void App::submitName(const std::string& rawName) {
   }
   saveConfig();
   if (name.empty()) return;
+  if (!serverChosen) {
+    showToast(data.nativeText("app.selectServer"), 3.0);
+    return;
+  }
   if (!authReady) {
     if (authFailed) showToast(authError == "official" ? data.nativeText("app.officialNotReady") : (data.nativeText("app.signInFailed") + authError), 4.0);
     else { pendingEnter = true; showToast(data.nativeText("app.connecting"), 2.0); }
@@ -298,6 +308,7 @@ void App::toggleSettings() {
 // ---------------------------------------------------------------- network
 
 void App::connectToServer(const ServerEntry& entry, bool persist) {
+  serverChosen = true;
   if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
   if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
   battle.reset();
@@ -315,6 +326,7 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   server.url = normalizeUrl(server.url);
   if (persist) {
     config.selectedServer = server.official ? "official" : server.id;
+    config.hasSelectedServer = true;
     saveConfig();
   }
   authReady = false;
@@ -462,7 +474,8 @@ void App::chooseModeCard(const std::string& modeKey) {
   const ModeInfo* m = data.mode(modeKey);
   if (!m) return;
   if (!authReady) {
-    if (authFailed) showToast(data.nativeText("app.signInFailed") + authError, 4.0);
+    if (!serverChosen) showToast(data.nativeText("app.selectServer"), 3.0);
+    else if (authFailed) showToast(data.nativeText("app.signInFailed") + authError, 4.0);
     else showToast(data.nativeText("app.connecting"), 2.0);
     return;
   }
