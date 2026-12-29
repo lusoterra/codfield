@@ -49,6 +49,30 @@ license and the fan-project notice.
   sign-in/token refresh, Cloud Function requests, Firestore document
   decoding and polling, and the browser headers used for sign-in. This client
   uses that support only for Training against bots.
+
+### Official server handling and anti-bot behaviour
+
+Both console clients authenticate exactly like the web client: one
+anonymous Firebase account (`accounts:signUp` with `returnSecureToken`
+and the browser header set including the `X-Browser-Validation` token
+and the `X-Firebase-Client` heartbeat payload), persisted as a refresh
+token and reused forever; a new account is created only when a refresh
+is refused with 400/401/403. Cloud Function calls and Firestore reads
+carry the bearer id token, refresh once on 401, and otherwise send no
+browser headers. This client's Firebase constants and headers are
+byte-identical to the Vita client's, and its account creation is the
+same single anonymous sign-up — it presents exactly like a web client,
+with no extra accounts made.
+
+Those clients also implement the real-player flows this client does not
+yet have: Royal Duel matchmaking (create queue room, watch it until
+paired, rating/record display), private-room lobbies (entries, teams,
+shuffle, start, kick) and room chat, plus tournaments. The room-watch
+and battle plumbing here already matches that protocol (the same room
+documents, setup handling and `submit-command` flow); what remains for
+real-player support is the queue/lobby/chat screens and account
+deletion parity is already done. Training against bots stays the
+default on the official server until that lands.
 - Both the 3DS and Vita projects state that they are fan projects without any
   tie to the makers of God Field. Their README credits and license notices
   were the model for this project's [LICENSE](../LICENSE) and README notice.

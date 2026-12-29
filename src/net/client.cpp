@@ -9,6 +9,10 @@ namespace gf {
 // Public Firebase project identifiers used by the official website (also documented by the
 // God-Field/Dogfield-vita reimplementation). Only anonymous sign-in and normal training
 // game actions are used by this client.
+// NOTE: the "API key" below is a public project identifier, not a secret credential -
+// Firebase web API keys ship in every client bundle (godfield.net's own JS contains
+// this key) and are meant to be embedded; access is controlled by API restrictions and
+// Firestore rules server-side. Secret scanners flagging it are false positives.
 static constexpr const char* kFbApiKey = "AIzaSyCBvMvZkHymK04BfEaERtbmELhyL8-mtAg";
 static constexpr const char* kFbProject = "godfield";
 static constexpr const char* kFbIdentity = "https://identitytoolkit.googleapis.com/v1";
