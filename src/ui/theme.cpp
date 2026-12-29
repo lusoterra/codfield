@@ -8,13 +8,56 @@
 
 namespace gf::theme {
 
+void applyDarkMode(bool dark) {
+  darkMode = dark;
+  auto H = [](uint32_t v) { return Color::hex(v); };
+  if (!dark) {
+    page = H(0x55bb99); brand = H(0x008f6f); brandBlue = H(0x006f8f); mint = H(0xeeffee);
+    cream = H(0xffffee); input = H(0xeeffaa); olive = H(0x889955); leaf = H(0x77bb33);
+    lavender = H(0xeeeeff); roseWhisper = H(0xffeeee); pink = H(0xdd6699); red = H(0xdd4444);
+    text = H(0x4f4f4f); yellowWhisper = H(0xffffdd); blue = H(0x1177bb); creamYellow = H(0xffeebb);
+    tan = H(0xccbb88); orangeDark = H(0xcc6644); pinkLight = H(0xdd7799); gray = H(0xaaaaaa);
+    periwinkle = H(0x7777ff); blueLight = H(0x88aaff); mintPale = H(0xddffcc); yellowPale = H(0xffffaa);
+    khaki = H(0xdddd88); slate = H(0x668888); neutral = H(0xeeeeee); violet = H(0x6666ff);
+    indigo = H(0x4444dd); ink = H(0x111111); hotPink = H(0xff6699); purpleBright = H(0x9966ff);
+    rose = H(0xee99bb); peach = H(0xffddaa); orange = H(0xff9900); oliveBright = H(0xccbb44);
+    amberPale = H(0xffeeaa); green = H(0x00aa00); greenBright = H(0x00cc77); redDark = H(0xaa0000);
+    redBright = H(0xff0000); steel = H(0x6688aa); cyan = H(0x00aaee); purple = H(0xaa55cc);
+    coral = H(0xff6666); gold = H(0xeebb00); magenta = H(0xff3399); yellow = H(0xc5c500);
+    mintLight = H(0xeeffee); magentaPale = H(0xffeeff); roseTint = H(0xeeaaaa); goldBorder = H(0xbbbb77);
+    chatGreen = H(0xeeffbf); noteGreen = H(0xf4ffdd); dim = Color(0, 0, 0, 0.75f);
+    bar = brand; barFace = mint; barText = brand;
+    return;
+  }
+  // The dark-mode mod's CSS custom properties (its style.css), mapped onto
+  // the native palette names. Context-specific flips in the stylesheet are
+  // approximated with the bar* variables below.
+  page = H(0x0c0f14); brand = H(0x4fd1a1); brandBlue = H(0x72b7f5); mint = H(0x1a1f29);
+  cream = H(0x1a1f29); input = H(0x10141b); olive = H(0x7c899c); leaf = H(0x4fd1a1);
+  lavender = H(0x1a1f29); roseWhisper = H(0x1a1f29); pink = H(0xf58ab5); red = H(0xff8585);
+  text = H(0xe6e9ef); yellowWhisper = H(0x302a14); blue = H(0x72b7f5); creamYellow = H(0x28303e);
+  tan = H(0xedb94f); orangeDark = H(0xf7a35c); pinkLight = H(0xff9dbd); gray = H(0x8590a2);
+  periwinkle = H(0xa3a8ff); blueLight = H(0x72b7f5); mintPale = H(0x1a1f29); yellowPale = H(0x3d3414);
+  khaki = H(0x8f7a2e); slate = H(0x9ca7b8); neutral = H(0x28303e); violet = H(0x4a4c96);
+  indigo = H(0xa9a5ff); ink = H(0x111111); hotPink = H(0xff6fa3); purpleBright = H(0x9966ff);
+  rose = H(0xb03a6c); peach = H(0xffddaa); orange = H(0xf59a23); oliveBright = H(0x8a7420);
+  amberPale = H(0xfff1cc); green = H(0x4cc24c); greenBright = H(0x1c7a5b); redDark = H(0xff8585);
+  redBright = H(0xff0000); steel = H(0x8fb3d9); cyan = H(0x00aaee); purple = H(0xcf8aec);
+  coral = H(0xff6666); gold = H(0xedb94f); magenta = H(0xff3399); yellow = H(0xc5c500);
+  mintLight = H(0x1a1f29); magentaPale = H(0xffeeff); roseTint = H(0xeeaaaa); goldBorder = H(0xffdc8f);
+  chatGreen = H(0x12161d); noteGreen = H(0x1a1f29); dim = Color(4 / 255.f, 6 / 255.f, 10 / 255.f, 0.72f);
+  bar = H(0x141922); barFace = H(0x28303e); barText = H(0xe6e9ef);
+}
+
 Color teamGround(int team) {
-  static const uint32_t colors[] = {0xeeeeee, 0xccffcc, 0xffcccc, 0xffffcc, 0xccccff, 0xffddbb, 0xbbeeee, 0xffccee, 0xdddddd};
-  return Color::hex(colors[std::clamp(team, 0, 8)]);
+  static const uint32_t light[] = {0xeeeeee, 0xccffcc, 0xffcccc, 0xffffcc, 0xccccff, 0xffddbb, 0xbbeeee, 0xffccee, 0xdddddd};
+  static const uint32_t dark[] = {0x2a313e, 0x173b2a, 0x48202a, 0x3d3614, 0x262e63, 0x4a2c13, 0x113e47, 0x43214d, 0x20242c};
+  return Color::hex(darkMode ? dark[std::clamp(team, 0, 8)] : light[std::clamp(team, 0, 8)]);
 }
 Color teamLine(int team) {
-  static const uint32_t colors[] = {0xaaaaaa, 0x88bb88, 0xbb8888, 0xaaaa88, 0x8888bb, 0xbb8855, 0x559999, 0xbb66aa, 0x777777};
-  return Color::hex(colors[std::clamp(team, 0, 8)]);
+  static const uint32_t light[] = {0xaaaaaa, 0x88bb88, 0xbb8888, 0xaaaa88, 0x8888bb, 0xbb8855, 0x559999, 0xbb66aa, 0x777777};
+  static const uint32_t dark[] = {0x98a4b8, 0x55cf8b, 0xf57f8d, 0xe5c751, 0x93a2ff, 0xf5a355, 0x52cbdc, 0xde88ec, 0x7b8698};
+  return Color::hex(darkMode ? dark[std::clamp(team, 0, 8)] : light[std::clamp(team, 0, 8)]);
 }
 
 Color elementColor(const GameData& data, const std::string& element) {

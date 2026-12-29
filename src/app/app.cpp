@@ -132,7 +132,13 @@ bool App::clicked(const Rect& r) const {
 }
 bool App::takeClick(const Rect& r) { return clicked(r); }
 
-void App::openDialog(Dialog d) { dialog = d; dialogJustOpened = true; }
+void App::openDialog(Dialog d) {
+  // A dialog and the Bible must never be open at once (dialogs are not
+  // drawn under the Bible, which left stale dialog/input state behind).
+  if (bibleOpen) bibleOpen = false;
+  dialog = d;
+  dialogJustOpened = true;
+}
 void App::closeDialog() {
   dialog = Dialog::None;
   activeFieldId.clear();
@@ -852,7 +858,7 @@ void App::drawTopBar() {
   };
   bool settingsOrHome = screen == Screen::Home || screen == Screen::Settings;
   float titleX = 130;
-  if (screen == Screen::Home) {
+  if (screen == Screen::Home && !bibleOpen) {
     // Server selector button (not part of the original page, kept small).
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
@@ -971,6 +977,7 @@ void App::draw() {
 
   computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY);
 
+  if (bibleOpen && dialog != Dialog::None) closeDialog();
   hoverPointer = false;
   hoverTextCursor = false;
   p.beginFrame();
