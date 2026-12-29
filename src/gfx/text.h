@@ -18,10 +18,17 @@ struct TextGlyph {
 };
 
 // Owns FreeType/HarfBuzz/fontconfig state and a single-channel glyph atlas.
+// Glyphs are rasterized at kSupersample times the on-screen pixel size (unhinted)
+// and placed at fractional pen positions, so bilinear downsampling in the shader
+// produces browser-style grayscale coverage instead of snapped, jittery glyphs.
 class TextEngine {
  public:
-  bool init(VkRenderer* vk, std::string* error);
+  // `bundledFont` (may be empty) is a variable font used as the primary face when
+  // present, matching the web client's bundled Roboto; otherwise fontconfig is used.
+  bool init(VkRenderer* vk, const std::string& bundledFont, std::string* error);
   void shutdown();
+  // Resets the atlas when the previous frame overflowed it. Call once per frame.
+  void beginFrame();
 
   // Shapes and rasterizes text. Appends glyph quads to `out` (positions relative to pen at baseline).
   // Returns the advance width in pixels.
@@ -41,6 +48,7 @@ class TextEngine {
     uint64_t id = 0;
     std::string path;
     int index = 0;
+    float varWeight = 0; // variable-font 'wght' this face was pinned to (0 = none)
   };
   struct CachedGlyph {
     int ax = 0, ay = 0, w = 0, h = 0;
@@ -48,14 +56,22 @@ class TextEngine {
     bool empty = true;
     bool rasterized = false;
   };
-  int openFace(const std::string& path, int index);
+  int openFace(const std::string& path, int index, float varWeight = 0);
   int primaryFace(bool bold);
   int faceForCodepoint(uint32_t cp, bool bold);
+  // Shapes with HarfBuzz only; when rasterize is false no glyph bitmaps are
+  // produced or cached and `out` is ignored (used for measuring).
+  float shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize);
+
+  static constexpr int kSupersample = 2;
+  static constexpr int kPad = 2; // zero texels kept around every glyph in the atlas
 
   VkRenderer* vk_ = nullptr;
+  std::string bundledFont_;
   Texture atlas_ = kNoTexture;
-  int atlasSize_ = 4096;
+  int atlasSize_ = 8192;
   int penX_ = 0, penY_ = 0, rowH_ = 0;
+  bool atlasFull_ = false;
   std::vector<Face> faces_;
   std::unordered_map<std::string, int> faceIndex_;
   std::unordered_map<uint64_t, int> cpFace_;

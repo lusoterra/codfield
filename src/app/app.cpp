@@ -52,10 +52,14 @@ bool App::init(int argc, char** argv) {
   if (!window) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
   SDL_SetWindowMinimumSize(window, 420, 320);
   std::string err;
-  if (!vk.init(window, &err)) { fprintf(stderr, "vulkan: %s\n", err.c_str()); return false; }
-  if (!text.init(&vk, &err)) { fprintf(stderr, "text: %s\n", err.c_str()); return false; }
-  if (!p.init(&vk, &text, &err)) { fprintf(stderr, "painter: %s\n", err.c_str()); return false; }
   assetsDir = resolveAssetsDir(argc, argv);
+  if (!vk.init(window, &err)) { fprintf(stderr, "vulkan: %s\n", err.c_str()); return false; }
+  {
+    std::string fontPath = pathJoin(pathJoin(assetsDir, "fonts"), "roboto.ttf");
+    if (!std::filesystem::exists(fontPath)) fontPath.clear();
+    if (!text.init(&vk, fontPath, &err)) { fprintf(stderr, "text: %s\n", err.c_str()); return false; }
+  }
+  if (!p.init(&vk, &text, &err)) { fprintf(stderr, "painter: %s\n", err.c_str()); return false; }
   images.init(&vk, assetsDir);
   audio.init(assetsDir);
 

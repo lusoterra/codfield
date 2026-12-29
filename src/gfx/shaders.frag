@@ -35,10 +35,17 @@ void main() {
       alpha = mix(color2.a, color.a, t) * outer;
     }
     outColor = vec4(rgb, alpha);
-  } else {
+  } else if (params.x < 2.5) {
     float d = sdRoundBox(local, halfSize, params.y);
     float s = max(params.w, 0.5);
     float a = 1.0 - smoothstep(-s, s, d);
     outColor = vec4(color.rgb, color.a * a);
+  } else {
+    // Text: glyph coverage is linear-light area coverage, but blending here
+    // happens between sRGB-encoded colors. Gamma-lifting the coverage
+    // approximates linear blending and keeps stems at browser weight
+    // instead of looking thin and washed out.
+    float c = texture(tex, uv).r;
+    outColor = vec4(color.rgb, color.a * pow(clamp(c, 0.0, 1.0), 0.5));
   }
 }

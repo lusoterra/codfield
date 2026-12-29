@@ -2,6 +2,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 
 #include <hb.h>
 #include <hb-ot.h>
@@ -21,8 +22,9 @@ static size_t nextCp(std::string_view s, size_t i, uint32_t& cp) {
   cp = 0xFFFD; return 1;
 }
 
-bool TextEngine::init(VkRenderer* vk, std::string* error) {
+bool TextEngine::init(VkRenderer* vk, const std::string& bundledFont, std::string* error) {
   vk_ = vk;
+  bundledFont_ = bundledFont;
   if (!FcInit()) { if (error) *error = "fontconfig init failed"; return false; }
   FT_Library lib = nullptr;
   if (FT_Init_FreeType(&lib) != 0) { if (error) *error = "freetype init failed"; return false; }
@@ -38,17 +40,42 @@ void TextEngine::shutdown() {
   faces_.clear();
 }
 
-int TextEngine::openFace(const std::string& path, int index) {
-  std::string key = path + "#" + std::to_string(index);
+void TextEngine::beginFrame() {
+  if (!atlasFull_) return;
+  // The atlas filled up last frame (some glyphs were dropped). Every glyph
+  // upload includes its zero padding, so the atlas can simply be repacked.
+  atlasFull_ = false;
+  penX_ = penY_ = rowH_ = 0;
+  glyphs_.clear();
+}
+
+int TextEngine::openFace(const std::string& path, int index, float varWeight) {
+  std::string key = path + "#" + std::to_string(index) + "#" + std::to_string((int)varWeight);
   auto it = faceIndex_.find(key);
   if (it != faceIndex_.end()) return it->second;
   FT_Face ft = nullptr;
   if (FT_New_Face((FT_Library)ftLib_, path.c_str(), index, &ft) != 0) return -1;
+  if (varWeight > 0) {
+    // Pin the variable font's 'wght' axis so this face renders at one weight.
+    FT_MM_Var* mm = nullptr;
+    if (FT_Get_MM_Var(ft, &mm) != 0 || !mm) return -1;
+    bool ok = false;
+    for (FT_UInt i = 0; i < mm->num_axis; i++) {
+      if (mm->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
+        FT_Fixed coord = (FT_Fixed)(varWeight * 65536.0f);
+        ok = FT_Set_Var_Design_Coordinates(ft, 1, &coord) == 0;
+        break;
+      }
+    }
+    FT_Done_MM_Var((FT_Library)ftLib_, mm);
+    if (!ok) { FT_Done_Face(ft); return -1; }
+  }
   Face f;
   f.ft = ft;
   f.id = faces_.size() + 1;
   f.path = path;
   f.index = index;
+  f.varWeight = varWeight;
   faces_.push_back(f);
   faceIndex_[key] = (int)faces_.size() - 1;
   return (int)faces_.size() - 1;
@@ -82,6 +109,11 @@ int TextEngine::primaryFace(bool bold) {
   int slot = bold ? 1 : 0;
   if (hasPrimary_[slot]) return primary_[slot];
   hasPrimary_[slot] = true;
+  // Prefer the bundled variable Roboto (the web client's font) at the right weight.
+  if (!bundledFont_.empty()) {
+    int fi = openFace(bundledFont_, 0, bold ? 700.0f : 400.0f);
+    if (fi >= 0) { primary_[slot] = fi; return fi; }
+  }
   FcConfig* cfg = FcConfigGetCurrent();
   std::string path; int idx = 0;
   if (!matchFamily(cfg, "system-ui", bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR, path, idx)) {
@@ -155,6 +187,20 @@ float TextEngine::lineHeight(float size, bool bold) {
 }
 
 float TextEngine::shape(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out) {
+  return shapeImpl(text, size, bold, out, true);
+}
+
+float TextEngine::measure(std::string_view text, float size, bool bold) {
+  std::vector<TextGlyph> tmp;
+  return shapeImpl(text, size, bold, tmp, false);
+}
+
+float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize) {
+  // Glyph bitmaps are rasterized at this size (physical px, before supersampling).
+  // Quantizing to half pixels bounds the cache/atlas when the window is resized
+  // continuously, at the cost of at most a quarter pixel of glyph size error.
+  float rasterPx = std::max(1.0f, std::round(size * 2.0f) / 2.0f);
+  int rasterScale = (int)std::lround(rasterPx * kSupersample * 64.0f); // 26.6
   float penX = 0;
   size_t i = 0;
   while (i < text.size()) {
@@ -172,13 +218,21 @@ float TextEngine::shape(std::string_view text, float size, bool bold, std::vecto
     std::string run(text.substr(start, i - start));
     Face& face = faces_[fi];
     FT_Face ft = face.ft;
-    setPixelSize(ft, size);
+    if (rasterize) {
+      FT_Set_Char_Size(ft, 0, (FT_F26Dot6)rasterScale, 72, 72);
+    }
 
     hb_face_t* hbface = hb_ft_face_create_referenced(ft);
     hb_font_t* hbf = hb_font_create(hbface);
     int scale = (int)std::lround(size * 64.0f);
     hb_font_set_scale(hbf, scale, scale);
     hb_ot_font_set_funcs(hbf);
+    if (face.varWeight > 0) {
+      hb_variation_t var{0, 0};
+      var.tag = HB_TAG('w', 'g', 'h', 't');
+      var.value = face.varWeight;
+      hb_font_set_variations(hbf, &var, 1);
+    }
     hb_buffer_t* buf = hb_buffer_create();
     hb_buffer_add_utf8(buf, run.data(), (int)run.size(), 0, (int)run.size());
     hb_buffer_guess_segment_properties(buf);
@@ -188,49 +242,60 @@ float TextEngine::shape(std::string_view text, float size, bool bold, std::vecto
     hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &count);
     for (unsigned gi = 0; gi < count; gi++) {
       uint32_t gid = infos[gi].codepoint;
-      uint64_t key = ((uint64_t)fi << 56) ^ ((uint64_t)scale << 28) ^ gid;
-      auto it = glyphs_.find(key);
-      if (it == glyphs_.end()) {
-        CachedGlyph cg;
-        cg.empty = true;
-        cg.advance = 0;
-        if (FT_Load_Glyph(ft, gid, FT_LOAD_DEFAULT) == 0) {
-          cg.advance = ft->glyph->metrics.horiAdvance / 64.0f;
-          if (FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0) {
+      CachedGlyph cg;
+      bool haveGlyph = false;
+      if (rasterize) {
+        // Layout (advances/bearings below) uses unhinted metrics, so bitmaps are
+        // rasterized unhinted too. Hinted bitmaps against unhinted advances made
+        // glyphs overlap or gap erratically compared to the browser.
+        uint64_t key = ((uint64_t)(uint32_t)fi << 48) | ((uint64_t)(uint32_t)rasterScale << 24) | (gid & 0xFFFFFFu);
+        auto it = glyphs_.find(key);
+        if (it == glyphs_.end()) {
+          CachedGlyph nc;
+          nc.empty = true;
+          if (FT_Load_Glyph(ft, gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) == 0 &&
+              FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0) {
             FT_GlyphSlot slot = ft->glyph;
-            cg.bearingX = slot->bitmap_left;
-            cg.bearingY = slot->bitmap_top;
-            cg.w = slot->bitmap.width;
-            cg.h = slot->bitmap.rows;
-            if (cg.w > 0 && cg.h > 0) {
-              if (penX_ + cg.w + 1 > atlasSize_) { penX_ = 0; penY_ += rowH_ + 1; rowH_ = 0; }
-              if (penY_ + cg.h > atlasSize_) { cg.w = cg.h = 0; }
-              else {
-                cg.ax = penX_; cg.ay = penY_;
-                penX_ += cg.w + 1;
-                rowH_ = std::max(rowH_, cg.h);
-                // Upload each glyph row into the atlas.
-                if (slot->bitmap.pitch == cg.w) {
-                  vk_->updateTextureR8(atlas_, cg.ax, cg.ay, cg.w, cg.h, slot->bitmap.buffer);
+            if (slot->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && slot->bitmap.pitch > 0) {
+              nc.bearingX = slot->bitmap_left / (float)kSupersample;
+              nc.bearingY = slot->bitmap_top / (float)kSupersample;
+              nc.w = (int)slot->bitmap.width;
+              nc.h = (int)slot->bitmap.rows;
+              if (nc.w > 0 && nc.h > 0) {
+                int needW = nc.w + 2 * kPad, needH = nc.h + 2 * kPad;
+                if (penX_ + needW > atlasSize_) { penX_ = 0; penY_ += rowH_; rowH_ = 0; }
+                if (penY_ + needH > atlasSize_) {
+                  atlasFull_ = true; // dropped this frame; repacked in beginFrame()
+                  nc.w = nc.h = 0;
                 } else {
-                  std::vector<uint8_t> tmp((size_t)cg.w * cg.h);
-                  for (int r = 0; r < cg.h; r++) memcpy(&tmp[(size_t)r * cg.w], slot->bitmap.buffer + r * slot->bitmap.pitch, cg.w);
-                  vk_->updateTextureR8(atlas_, cg.ax, cg.ay, cg.w, cg.h, tmp.data());
+                  nc.ax = penX_ + kPad; nc.ay = penY_ + kPad;
+                  penX_ += needW;
+                  rowH_ = std::max(rowH_, needH);
+                  // Upload the glyph with a zero border so linear filtering at
+                  // the quad edges cannot bleed into neighbouring glyphs. This
+                  // also makes atlas reset possible without a full clear.
+                  int uw = nc.w + 2 * kPad, uh = nc.h + 2 * kPad;
+                  std::vector<uint8_t> tmp((size_t)uw * uh, 0);
+                  for (int r = 0; r < nc.h; r++)
+                    memcpy(&tmp[(size_t)(r + kPad) * uw + kPad], slot->bitmap.buffer + r * slot->bitmap.pitch, nc.w);
+                  vk_->updateTextureR8(atlas_, nc.ax - kPad, nc.ay - kPad, uw, uh, tmp.data());
+                  nc.empty = false;
+                  nc.rasterized = true;
                 }
-                cg.empty = false;
-                cg.rasterized = true;
               }
             }
           }
+          it = glyphs_.emplace(key, nc).first;
         }
-        it = glyphs_.emplace(key, cg).first;
+        cg = it->second;
+        haveGlyph = cg.rasterized && cg.w > 0 && cg.h > 0;
       }
-      const CachedGlyph& cg = it->second;
-      float gx = penX + pos[gi].x_offset / 64.0f + cg.bearingX;
-      float gy = -(pos[gi].y_offset / 64.0f) - cg.bearingY;
-      if (cg.rasterized && cg.w > 0 && cg.h > 0) {
+      if (rasterize && haveGlyph) {
+        float gx = penX + pos[gi].x_offset / 64.0f + cg.bearingX;
+        float gy = -(pos[gi].y_offset / 64.0f) - cg.bearingY;
         TextGlyph tg;
-        tg.x = gx; tg.y = gy; tg.w = (float)cg.w; tg.h = (float)cg.h;
+        tg.x = gx; tg.y = gy;
+        tg.w = cg.w / (float)kSupersample; tg.h = cg.h / (float)kSupersample;
         tg.u0 = cg.ax / (float)atlasSize_; tg.v0 = cg.ay / (float)atlasSize_;
         tg.u1 = (cg.ax + cg.w) / (float)atlasSize_; tg.v1 = (cg.ay + cg.h) / (float)atlasSize_;
         out.push_back(tg);
@@ -242,11 +307,6 @@ float TextEngine::shape(std::string_view text, float size, bool bold, std::vecto
     hb_face_destroy(hbface);
   }
   return penX;
-}
-
-float TextEngine::measure(std::string_view text, float size, bool bold) {
-  std::vector<TextGlyph> tmp;
-  return shape(text, size, bold, tmp);
 }
 
 } // namespace gf

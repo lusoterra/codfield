@@ -17,6 +17,7 @@ bool Painter::init(VkRenderer* vk, TextEngine* text, std::string* error) {
 void Painter::beginFrame() {
   clips_.clear();
   scale_ = 1; originX_ = 0; originY_ = 0;
+  if (text_) text_->beginFrame();
 }
 
 void Painter::setTransform(float scale, float originX, float originY) {
@@ -173,20 +174,22 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
   if (align == Align::Center) startX = x + (boxW - width) * 0.5f;
   else if (align == Align::Right) startX = x + boxW - width;
 
-  // Glyphs are rasterized at physical pixel size, so place them on whole physical
-  // pixels. Exact 1:1 sampling of the glyph atlas keeps text sharp on every DPI;
-  // subpixel offsets would resample the bitmap and make it look blurry.
-  float pxOrigin = std::round(originX_ + startX * scale_);
-  float pyBaseline = std::round(originY_ + baseline * scale_);
+  // Glyphs are rasterized supersampled at fractional pen positions (like a
+  // browser). Do not snap glyphs to whole pixels: rounding each glyph
+  // independently destroys fractional advances and kerning, making letter
+  // spacing uneven. The shader gamma-corrects coverage (mode 3).
+  float pxOrigin = originX_ + startX * scale_;
+  float pyBaseline = originY_ + baseline * scale_;
   for (auto& g : glyphs) {
     Vertex v[6];
     auto set = [&](Vertex& a, float px, float py, float u, float vv) {
       a = Vertex{};
       a.x = px; a.y = py; a.u = u; a.v = vv;
       a.r = color.r; a.g = color.g; a.b = color.b; a.a = color.a;
+      a.mode = 3.0f;
     };
-    float x0 = std::round(pxOrigin + g.x);
-    float y0 = std::round(pyBaseline + g.y);
+    float x0 = pxOrigin + g.x;
+    float y0 = pyBaseline + g.y;
     float x1 = x0 + g.w, y1 = y0 + g.h;
     set(v[0], x0, y0, g.u0, g.v0);
     set(v[1], x1, y0, g.u1, g.v0);

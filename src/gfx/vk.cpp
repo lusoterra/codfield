@@ -594,11 +594,9 @@ Texture VkRenderer::createTextureRGBA(const uint8_t* rgba, int w, int h) {
 }
 
 Texture VkRenderer::createGlyphAtlas(int size) {
-  Texture t = createTextureInternal(size, size, 1, VK_FORMAT_R8_UNORM);
-  if (t == kNoTexture) return t;
-  std::vector<uint8_t> zero((size_t)size * size, 0);
-  queueUpload(t, 0, 0, size, size, zero.data(), zero.size());
-  return t;
+  // No full-atlas clear: glyph uploads include a zero padding border, and quads
+  // never sample outside their glyph rect plus that border.
+  return createTextureInternal(size, size, 1, VK_FORMAT_R8_UNORM);
 }
 
 void VkRenderer::updateTextureRGBA(Texture t, int x, int y, int w, int h, const uint8_t* rgba) {

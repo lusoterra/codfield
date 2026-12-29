@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
   VkRenderer vk;
   if (!vk.init(win, &err)) { fprintf(stderr, "vk: %s\n", err.c_str()); return 1; }
   TextEngine te;
-  if (!te.init(&vk, &err)) { fprintf(stderr, "text: %s\n", err.c_str()); return 1; }
+  if (!te.init(&vk, "", &err)) { fprintf(stderr, "text: %s\n", err.c_str()); return 1; }
   Painter p;
   if (!p.init(&vk, &te, &err)) { fprintf(stderr, "painter: %s\n", err.c_str()); return 1; }
   ImageCache images;
