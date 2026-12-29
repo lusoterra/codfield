@@ -110,6 +110,7 @@ bool App::init(int argc, char** argv) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return false;
   }
+  SDL_SetAppMetadata("God Field", GF_VERSION[0] ? GF_VERSION : "dev", "godfield");
   window = SDL_CreateWindow("God Field", 1280, 800, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
   SDL_SetWindowMinimumSize(window, 420, 320);
@@ -118,6 +119,24 @@ bool App::init(int argc, char** argv) {
   cursorText = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
   std::string err;
   assetsDir = resolveAssetsDir(argc, argv);
+  // Embedded window icon (X11 _NET_WM_ICON, Wayland xdg-toplevel-icon when
+  // available). Installed builds also ship a .desktop entry + hicolor icon,
+  // which is what most Wayland docks actually use.
+  {
+    ImageData icon;
+    if (loadImageFile(pathJoin(pathJoin(assetsDir, "images"), "icon.webp"), icon, &err)) {
+      if (SDL_Surface* surf = SDL_CreateSurface(icon.w, icon.h, SDL_PIXELFORMAT_RGBA32)) {
+        if (SDL_LockSurface(surf) == 0) {
+          for (int row = 0; row < icon.h; row++)
+            memcpy((uint8_t*)surf->pixels + (size_t)row * surf->pitch, &icon.rgba[(size_t)row * icon.w * 4], (size_t)icon.w * 4);
+          SDL_UnlockSurface(surf);
+        }
+        SDL_SetWindowIcon(window, surf);
+        SDL_DestroySurface(surf);
+      }
+    }
+    err.clear();
+  }
   if (!vk.init(window, &err)) { fprintf(stderr, "vulkan: %s\n", err.c_str()); return false; }
   {
     std::string fontPath = pathJoin(pathJoin(assetsDir, "fonts"), "roboto.ttf");
