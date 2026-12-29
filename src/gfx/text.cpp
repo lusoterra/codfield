@@ -222,18 +222,28 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
       FT_Set_Char_Size(ft, 0, (FT_F26Dot6)rasterScale, 72, 72);
     }
 
-    hb_face_t* hbface = hb_ft_face_create_referenced(ft);
-    hb_font_t* hbf = hb_font_create(hbface);
     int scale = (int)std::lround(size * 64.0f);
-    hb_font_set_scale(hbf, scale, scale);
-    hb_ot_font_set_funcs(hbf);
-    if (face.varWeight > 0) {
-      hb_variation_t var{0, 0};
-      var.tag = HB_TAG('w', 'g', 'h', 't');
-      var.value = face.varWeight;
-      hb_font_set_variations(hbf, &var, 1);
+    uint64_t hbKey = ((uint64_t)(uint32_t)fi << 32) | (uint32_t)scale;
+    hb_font_t* hbf = nullptr;
+    auto hbit = hbFonts_.find(hbKey);
+    if (hbit != hbFonts_.end()) {
+      hbf = hbit->second.font;
+    } else {
+      hb_face_t* hbface = hb_ft_face_create_referenced(ft);
+      hbf = hb_font_create(hbface);
+      hb_font_set_scale(hbf, scale, scale);
+      hb_ot_font_set_funcs(hbf);
+      if (face.varWeight > 0) {
+        hb_variation_t var{0, 0};
+        var.tag = HB_TAG('w', 'g', 'h', 't');
+        var.value = face.varWeight;
+        hb_font_set_variations(hbf, &var, 1);
+      }
+      hbFonts_[hbKey] = HBFont{hbface, hbf};
     }
-    hb_buffer_t* buf = hb_buffer_create();
+    if (!hbBuffer_) hbBuffer_ = hb_buffer_create();
+    hb_buffer_t* buf = hbBuffer_;
+    hb_buffer_reset(buf);
     hb_buffer_add_utf8(buf, run.data(), (int)run.size(), 0, (int)run.size());
     hb_buffer_guess_segment_properties(buf);
     hb_shape(hbf, buf, nullptr, 0);
@@ -275,10 +285,10 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
                   // the quad edges cannot bleed into neighbouring glyphs. This
                   // also makes atlas reset possible without a full clear.
                   int uw = nc.w + 2 * kPad, uh = nc.h + 2 * kPad;
-                  std::vector<uint8_t> tmp((size_t)uw * uh, 0);
+                  glyphTmp_.assign((size_t)uw * uh, 0);
                   for (int r = 0; r < nc.h; r++)
-                    memcpy(&tmp[(size_t)(r + kPad) * uw + kPad], slot->bitmap.buffer + r * slot->bitmap.pitch, nc.w);
-                  vk_->updateTextureR8(atlas_, nc.ax - kPad, nc.ay - kPad, uw, uh, tmp.data());
+                    memcpy(&glyphTmp_[(size_t)(r + kPad) * uw + kPad], slot->bitmap.buffer + r * slot->bitmap.pitch, nc.w);
+                  vk_->updateTextureR8(atlas_, nc.ax - kPad, nc.ay - kPad, uw, uh, glyphTmp_.data());
                   nc.empty = false;
                   nc.rasterized = true;
                 }
@@ -302,9 +312,6 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
       }
       penX += pos[gi].x_advance / 64.0f;
     }
-    hb_buffer_destroy(buf);
-    hb_font_destroy(hbf);
-    hb_face_destroy(hbface);
   }
   return penX;
 }

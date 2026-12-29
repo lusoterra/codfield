@@ -48,6 +48,9 @@ class Painter {
   Texture white_ = kNoTexture;
   float scale_ = 1, originX_ = 0, originY_ = 0;
   std::vector<Rect> clips_;
+  std::vector<TextGlyph> glyphScratch_; // reused by drawLine (no per-label alloc)
+  Rect appliedScissor_{};
+  bool appliedScissorValid_ = false;
 };
 
 } // namespace gf

@@ -8,6 +8,9 @@
 #include "gfx/vk.h"
 
 typedef struct FT_FaceRec_* FT_Face;
+typedef struct hb_face_t hb_face_t;
+typedef struct hb_font_t hb_font_t;
+typedef struct hb_buffer_t hb_buffer_t;
 
 namespace gf {
 
@@ -76,6 +79,13 @@ class TextEngine {
   std::unordered_map<std::string, int> faceIndex_;
   std::unordered_map<uint64_t, int> cpFace_;
   std::unordered_map<uint64_t, CachedGlyph> glyphs_;
+  // HarfBuzz objects are cached per (face, scale): creating/destroying them
+  // per shaped run dominated text layout cost. Like faces, they live until
+  // process exit (bounded by distinct face+size combinations).
+  struct HBFont { hb_face_t* face = nullptr; hb_font_t* font = nullptr; };
+  std::unordered_map<uint64_t, HBFont> hbFonts_;
+  hb_buffer_t* hbBuffer_ = nullptr;
+  std::vector<uint8_t> glyphTmp_;
   int primary_[2] = {-1, -1};
   bool hasPrimary_[2] = {false, false};
   void* ftLib_ = nullptr;

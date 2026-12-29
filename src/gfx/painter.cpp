@@ -17,17 +17,25 @@ bool Painter::init(VkRenderer* vk, TextEngine* text, std::string* error) {
 void Painter::beginFrame() {
   clips_.clear();
   scale_ = 1; originX_ = 0; originY_ = 0;
+  appliedScissorValid_ = false;
   if (text_) text_->beginFrame();
 }
 
 void Painter::setTransform(float scale, float originX, float originY) {
   scale_ = scale; originX_ = originX; originY_ = originY;
+  appliedScissorValid_ = false;
 }
 
 void Painter::applyScissor() {
   Rect r{0, 0, vk_->extent().width / scale_, vk_->extent().height / scale_};
   if (!clips_.empty()) r = clips_.back();
-  vk_->setScissor(Rect{originX_ + r.x * scale_, originY_ + r.y * scale_, r.w * scale_, r.h * scale_});
+  Rect physical{originX_ + r.x * scale_, originY_ + r.y * scale_, r.w * scale_, r.h * scale_};
+  if (appliedScissorValid_ && physical.x == appliedScissor_.x && physical.y == appliedScissor_.y &&
+      physical.w == appliedScissor_.w && physical.h == appliedScissor_.h)
+    return;
+  appliedScissor_ = physical;
+  appliedScissorValid_ = true;
+  vk_->setScissor(physical);
 }
 
 void Painter::pushClip(float x, float y, float w, float h) {
@@ -117,9 +125,16 @@ float Painter::measure(std::string_view s, float size, bool bold) {
 
 float Painter::fitSize(std::string_view s, float size, bool bold, float boxW) {
   if (boxW <= 0 || s.empty()) return size;
-  float cur = size;
-  while (cur > 11 && std::round(measure(s, cur, bold)) >= boxW) cur -= 1.0f;
-  return cur;
+  if (std::round(measure(s, size, bold)) < boxW) return size;
+  // Width grows monotonically with size, so binary-search the largest fitting
+  // size instead of measuring once per pixel step (dozens of measures).
+  float lo = 11.0f, hi = size; // hi does not fit
+  while (hi - lo > 0.5f) {
+    float mid = (lo + hi) * 0.5f;
+    if (std::round(measure(s, mid, bold)) >= boxW) hi = mid;
+    else lo = mid;
+  }
+  return lo;
 }
 
 void Painter::wrapLines(std::string_view s, float size, bool bold, float maxW, std::vector<std::string>& out) {
@@ -131,22 +146,36 @@ void Painter::wrapLines(std::string_view s, float size, bool bold, float maxW, s
     else {
       std::string line;
       // Greedy wrap: break at spaces; if a word is too long, break at characters.
+      // Each candidate is measured once and the width reused, and overlong
+      // words accumulate single-codepoint widths instead of re-measuring
+      // every growing prefix (quadratic on long spaceless text).
       size_t i = 0;
       while (i < paragraph.size()) {
         size_t j = paragraph.find(' ', i);
         std::string_view word = j == std::string_view::npos ? paragraph.substr(i) : paragraph.substr(i, j - i);
-        std::string candidate = line.empty() ? std::string(word) : line + " " + std::string(word);
-        if (!line.empty() && measure(candidate, size, bold) > maxW) {
+        float wordW = measure(word, size, bold);
+        std::string candidate;
+        float candidateW = wordW;
+        if (line.empty()) {
+          candidate = std::string(word);
+        } else {
+          candidate = line + " " + std::string(word);
+          candidateW = measure(candidate, size, bold);
+        }
+        if (!line.empty() && candidateW > maxW) {
           out.push_back(line);
           line.clear();
           candidate = std::string(word);
+          candidateW = wordW;
         }
-        if (measure(candidate, size, bold) > maxW && line.empty()) {
-          // Break an overlong word into codepoints.
+        if (candidateW > maxW && line.empty()) {
           std::string cur;
+          float curW = 0;
           for (auto& ch : splitUtf8(word)) {
-            if (!cur.empty() && measure(cur + ch, size, bold) > maxW) { out.push_back(cur); cur.clear(); }
+            float chw = measure(ch, size, bold);
+            if (!cur.empty() && curW + chw > maxW) { out.push_back(cur); cur.clear(); curW = 0; }
             cur += ch;
+            curW += chw;
           }
           line = cur;
         } else {
@@ -168,8 +197,9 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
   float asc = text_->ascent(physSize, bold) / scale_;
   float desc = text_->descent(physSize, bold) / scale_;
   float baseline = y + (lh - (asc + desc)) * 0.5f + asc;
-  std::vector<TextGlyph> glyphs;
-  float width = text_->shape(line, physSize, bold, glyphs) / scale_;
+  glyphScratch_.clear();
+  float width = text_->shape(line, physSize, bold, glyphScratch_) / scale_;
+  const std::vector<TextGlyph>& glyphs = glyphScratch_;
   float startX = x;
   if (align == Align::Center) startX = x + (boxW - width) * 0.5f;
   else if (align == Align::Right) startX = x + boxW - width;
@@ -208,21 +238,25 @@ float Painter::text(std::string_view s, float x, float y, float size, bool bold,
   if (s.empty()) return 0;
   if (lh <= 0) lh = size * 1.2f;
   if (fit && boxW > 0) size = fitSize(s, size, bold, boxW);
-  std::vector<std::string> lines;
-  if (wrap && boxW > 0) wrapLines(s, size, bold, boxW, lines);
-  else {
+  float curY = y;
+  if (wrap && boxW > 0) {
+    std::vector<std::string> lines;
+    wrapLines(s, size, bold, boxW, lines);
+    for (auto& line : lines) {
+      drawLine(line, x, curY, size, bold, color, lh, align, boxW);
+      curY += lh;
+    }
+  } else {
+    // No-wrap path iterates string_view segments without copying each line.
     size_t pos = 0;
     while (true) {
       size_t nl = s.find('\n', pos);
-      lines.emplace_back(nl == std::string_view::npos ? s.substr(pos) : s.substr(pos, nl - pos));
+      std::string_view line = (nl == std::string_view::npos) ? s.substr(pos) : s.substr(pos, nl - pos);
+      drawLine(line, x, curY, size, bold, color, lh, align, boxW);
+      curY += lh;
       if (nl == std::string_view::npos) break;
       pos = nl + 1;
     }
-  }
-  float curY = y;
-  for (auto& line : lines) {
-    drawLine(line, x, curY, size, bold, color, lh, align, boxW);
-    curY += lh;
   }
   return curY - y;
 }

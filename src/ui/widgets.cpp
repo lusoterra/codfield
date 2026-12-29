@@ -47,7 +47,14 @@ bool textField(App& app, const std::string& id, const Rect& r, std::string& valu
   float size = fontSize;
   float textW = app.p.measure(value, size, false);
   float tx = r.x + padX;
-  if (centered) tx = r.x + (r.w - textW) * 0.5f;
+  float innerW = r.w - 2 * padX - 2;
+  if (textW > innerW) {
+    // Scroll horizontally so the tail and the caret stay visible instead of
+    // being clipped away while typing blind.
+    tx = r.x + padX - (textW - innerW);
+  } else if (centered) {
+    tx = r.x + (r.w - textW) * 0.5f;
+  }
   app.p.pushClip(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
   app.p.text(value, tx, r.y + 2, size, false, theme::brand, lh);
   if (active) {
