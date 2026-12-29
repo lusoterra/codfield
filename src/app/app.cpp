@@ -657,15 +657,13 @@ void App::drawDialogAbandon() {
 }
 
 void App::drawDialogServers() {
-  float w = 760;
-  float x = (1080 - w) / 2, y = 30 + 60;
-  float listH = 46 * (float)(1 + config.servers.size());
-  float h = 70 + listH + 150;
-  (void)h;
-  // Background panel.
-  p.rect(x, y, w, 520, theme::mint, 20, 2, theme::brand);
-  p.text("Server", x, y + 16, 44, true, theme::brand, 58, Align::Center, w);
   auto entries = servers();
+  float w = 760;
+  float listH = 52 * (float)entries.size();
+  float h = 84 + listH + 136 + (addServerError.empty() ? 0.0f : 28.0f);
+  float x = (1080 - w) / 2, y = 30 + std::max(20.0f, (660 - h) * 0.5f);
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text("Server", x, y + 16, 44, true, theme::brand, 58, Align::Center, w);
   float cy = y + 84;
   for (auto& e : entries) {
     Rect row{x + 30, cy, w - 60, 48};
@@ -683,13 +681,11 @@ void App::drawDialogServers() {
         removeServer(id);
         return;
       }
-    }
-    if (e.official) {
+    } else {
       Rect tag{row.x + row.w - 90, row.y + 8, 76, 32};
       p.rect(tag.x, tag.y, tag.w, tag.h, theme::lavender, 8);
       p.text("Built in", tag.x, tag.y, 18, false, theme::brandBlue, 32, Align::Center, tag.w, true);
     }
-    // Clicking the row switches to that server.
     Rect clickRow{row.x, row.y, row.w - (e.official ? 100 : 106), row.h};
     drawPressOverlay(*this, clickRow, 10);
     if (clicked(clickRow)) {
@@ -700,10 +696,12 @@ void App::drawDialogServers() {
     cy += 52;
   }
   // Add-server form.
-  float fy = cy + 14;
+  float fy = cy + 10;
   p.text("Add a server", x + 30, fy, 26, true, theme::brand, 34);
   Rect nf{x + 30, fy + 38, 220, 34};
   Rect uf{x + 260, fy + 38, w - 290 - 130, 34};
+  if (serverNameInput.empty()) p.text("Name (optional)", nf.x + 7, nf.y, 20, false, theme::gray, 34);
+  if (serverUrlInput.empty()) p.text("http://host:port", uf.x + 7, uf.y, 20, false, theme::gray, 34);
   p.rect(nf.x, nf.y, nf.w, nf.h, theme::lavender, 5);
   textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive);
   textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive);
@@ -723,12 +721,12 @@ void App::drawDialogServers() {
     return;
   }
   if (!addServerError.empty()) p.text(addServerError, x + 30, fy + 78, 20, false, theme::red, 26);
-  Rect close{x + w / 2 - 70, y + 520 - 46, 140, 32};
+  Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
   p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
   p.text("Close", close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
   drawPressOverlay(*this, close, 8);
   if (clicked(close)) { play("click"); closeDialog(); return; }
-  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(Rect{x, y, w, 520}, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(Rect{x, y, w, h}, mx, my)) closeDialog();
 }
 
 void App::drawDialogLanguage() {

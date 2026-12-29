@@ -28,8 +28,8 @@ Firebase sign-in, Firestore document polling and Cloud Function calls). Only Tra
 there on purpose; other modes are not wired up yet. Add custom Dogfield servers in the Server
 dialog on the Home/Settings screen, or edit the XDG config file:
 
-`$XDG_CONFIG_HOME/godfield-native/config.json` (default `~/.local/share` is not used for
-config; the usual default is `~/.config/godfield-native/config.json`):
+`$XDG_CONFIG_HOME/godfield-native/config.json` (usually
+`~/.config/godfield-native/config.json`):
 
 ```json
 {
