@@ -30,7 +30,7 @@ struct Rect { float x = 0, y = 0, w = 0, h = 0; };
 inline bool contains(const Rect& r, float x, float y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 inline Rect inset(const Rect& r, float d) { return {r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d}; }
 
-inline uint64_t nowMs();
+uint64_t nowMs();
 uint64_t monotonicMs();
 void sleepMs(int ms);
 

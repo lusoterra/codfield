@@ -19,7 +19,7 @@ class ApiClient {
   const Identity& identity() const { return identity_; }
   bool hasIdentity() const { return identity_.valid(); }
 
-  // Validates the stored identity, creating a local account if needed.
+  // Validates the stored identity, creating a local account / signing in anonymously to Firebase if needed.
   void ensureAuth(std::function<void(bool ok, const std::string& error)> cb);
   void getDoc(const std::string& path, JsonCallback cb);
   void callFunction(const std::string& action, const ojson& payload, JsonCallback cb);
@@ -28,16 +28,48 @@ class ApiClient {
   void fetchText(const std::string& path, std::function<void(int status, const std::string& body)> cb);
   void fetchMods(std::function<void(int status, const std::string& body, const std::string& etag)> cb);
 
+  // Drives polling-based watches on the official backend. Call once per frame on the main thread.
+  void poll(uint64_t nowMs);
+
   // Switches to another server, setting the stored identity for it.
   void setServer(ServerEntry server);
   std::string currentUrl() const { return url_; }
 
  private:
+  struct PollWatch {
+    int id = 0;
+    std::string path;
+    int intervalMs = 1500;
+    std::function<void(const ojson&)> onData;
+    std::function<void(long)> onStatus;
+    std::string lastSig;
+    bool inFlight = false;
+    uint64_t nextDue = 0;
+    bool gotStatus = false;
+  };
+  struct AuthWaiter { std::function<void(bool, const std::string&)> cb; };
+
   std::vector<std::string> authHeaders() const;
+  void ensureOfficialToken(std::function<void(bool, const std::string&)> cb);
+  void finishOfficialAuth(bool ok, const std::string& err);
+  void officialSignUp(std::function<void(bool, const std::string&)> done);
+  void officialRequest(std::string method, std::string url, std::string body, std::vector<std::string> headers,
+                       JsonCallback cb, bool canRetry);
+  void officialGetDoc(const std::string& path, JsonCallback cb, bool canRetry);
+  static ojson decodeFirestoreValue(const ojson& v);
+  static ojson decodeFirestoreDocument(const ojson& doc);
+  static std::string firestoreDocUrl(const std::string& path);
+  static std::vector<std::string> browserHeaders(bool json);
+
   Network* net_ = nullptr;
   ServerEntry server_;
   std::string url_;
   Identity identity_;
+
+  bool officialRefreshing_ = false;
+  std::vector<AuthWaiter> authWaiters_;
+  std::vector<PollWatch> polls_;
+  int nextWatchId_ = 1;
 };
 
 } // namespace gf

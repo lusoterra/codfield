@@ -107,6 +107,8 @@ struct HandCardState {
   int entryFrom = -1;
   double enteredAt = 0;
   double chosenAt = 0;
+  int animFromCell = -1;
+  double animStart = 0;
 };
 
 struct BoardCardState {

@@ -41,6 +41,8 @@ void drawSettings(App& app) {
   action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.showToast("https://godfield.net/privacy", 2.5); });
   y += 40 + 20;
   action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.showToast("Account deletion is not implemented yet.", 2.5); });
+  y += 40 + 20;
+  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, "Servers", [&app] { app.openDialog(Dialog::Servers); });
   y += 40 + 30;
 
   // Player mods (mods that only change the interface) from the server.

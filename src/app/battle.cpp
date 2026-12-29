@@ -262,11 +262,23 @@ void Battle::arrangeHand(bool keepOrder) {
     return (c.used ? 200000 : 0) + (keepOrder ? 0 : 100LL * shownId) + i;
   };
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return rank(a) < rank(b); });
+  // Remember where each card was so it can slide to its new cell.
+  std::vector<int> oldCell(n);
+  for (int i = 0; i < n; i++) oldCell[i] = hand[i].used ? std::max(0, 18 - (n - i)) : hand[i].place;
   std::vector<HandCardState> sorted;
   sorted.reserve(n);
   for (int i : order) sorted.push_back(hand[i]);
   hand = std::move(sorted);
-  for (int i = 0; i < n; i++) hand[i].place = i;
+  double t = now();
+  for (int i = 0; i < n; i++) {
+    hand[i].place = i;
+    int newCell = hand[i].used ? std::max(0, 18 - (n - i)) : i;
+    int from = oldCell[order[i]];
+    if (from != newCell) {
+      hand[i].animFromCell = from;
+      hand[i].animStart = t;
+    }
+  }
 }
 
 void Battle::settleChosen(int commandCardId) {
@@ -702,9 +714,6 @@ void Battle::reconcileFromGame(const GameState& game) {
   isOver = game.isOver;
   hasStarted = true;
   if (isOver) {
-    board.ending = true;
-    board.winners.clear();
-    for (auto* w : winners()) board.winners.push_back(w->id);
     phase = BattlePhase::None;
     hasTrade = false;
     chosenKeys.clear();
@@ -712,6 +721,8 @@ void Battle::reconcileFromGame(const GameState& game) {
     aimFighter = -1;
     loadBoardFromGame(game);
     board.ending = true;
+    board.winners.clear();
+    for (auto* w : winners()) board.winners.push_back(w->id);
     return;
   }
   loadBoardFromGame(game);
@@ -1300,15 +1311,17 @@ Task Battle::evDefend(const BattleEvent& ev) {
     co_return;
   }
   std::vector<const ItemDef*> models;
+  bool filteredSoFar = false;
   for (auto& slot : ev.items) {
     playSfx("select-item");
     const ItemDef* shown = &slotModel(slot);
     addBoardCard(side, makeFace(slot));
     PanelState& ap = board.panels[attackSide];
-    ap.visible = true; ap.isAttack = true; ap.isFiltered = false; ap.attackOverride = incomingAttackValue; ap.hasHitRateOverride = true; ap.hitRateOverride = incomingHitRate;
+    ap.visible = true; ap.isAttack = true; ap.attackOverride = incomingAttackValue; ap.hasHitRateOverride = true; ap.hitRateOverride = incomingHitRate;
     PanelState& dp = board.panels[side];
     dp.visible = true; dp.isAttack = false; dp.isFiltered = false; dp.attackOverride = 0; dp.hasHitRateOverride = false;
     if (shown->ability == "filterAtkElement") {
+      filteredSoFar = true;
       ap.isFiltered = true;
       if (slotIsDream(slot)) {
         co_await wait(500);
@@ -1321,6 +1334,7 @@ Task Battle::evDefend(const BattleEvent& ev) {
       }
     } else {
       models.push_back(shown);
+      ap.isFiltered = filteredSoFar;
       co_await wait(500);
       if (slotIsDream(slot)) {
         co_await wait(500);

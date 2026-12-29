@@ -48,7 +48,9 @@ std::string detectLanguage(const Config& cfg);
 
 struct Identity {
   std::string uid;
-  std::string token;
+  std::string token;        // local bearer token, or official Firebase idToken
+  std::string refresh;      // official Firebase refresh token
+  uint64_t expiresAt = 0;   // official idToken expiry (unix ms, 0 = unknown)
   bool valid() const { return !uid.empty() && !token.empty(); }
 };
 Identity loadIdentity(const std::string& serverUrl);

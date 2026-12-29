@@ -80,7 +80,6 @@ target_link_libraries(godfield PRIVATE
   dl pthread
 )
 
-target_link_options(godfield PRIVATE -rdynamic)
 target_compile_options(godfield PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 
 configure_file(${CMAKE_SOURCE_DIR}/src/config.h.in ${CMAKE_BINARY_DIR}/src/config.h)

@@ -2,13 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <csignal>
 #include <cstdio>
-#include <execinfo.h>
 #include <cstring>
 #include <unistd.h>
 
 #include "config.h"
+#include "game/engine.h"
 #include "ui/icons.h"
 #include "ui/theme.h"
 #include "util.h"
@@ -31,6 +30,7 @@ bool App::init(int argc, char** argv) {
   opts.languageOverride = argValue(argc, argv, "--lang");
   opts.startTraining = hasArg(argc, argv, "--start-training");
   opts.autoEnter = hasArg(argc, argv, "--auto-enter") || opts.startTraining;
+  opts.autoPlay = hasArg(argc, argv, "--autoplay");
   {
     std::string f = argValue(argc, argv, "--frames");
     if (!f.empty()) opts.frames = std::atoi(f.c_str());
@@ -121,7 +121,7 @@ bool App::clicked(const Rect& r) const {
 }
 bool App::takeClick(const Rect& r) { return clicked(r); }
 
-void App::openDialog(Dialog d) { dialog = d; }
+void App::openDialog(Dialog d) { dialog = d; dialogJustOpened = true; }
 void App::closeDialog() {
   dialog = Dialog::None;
   activeFieldId.clear();
@@ -231,8 +231,10 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   if (screen == Screen::Training || screen == Screen::Battle) screen = Screen::Menu;
   api.configure(&network, server);
   if (server.official) {
-    // The official service is a Firebase backend; unsupported custom endpoint for now.
-    onAuth(false, "official");
+    // The official service has no /mods.json; it uses the base content only.
+    data.setMods(ojson());
+    modsLoaded = true;
+    api.ensureAuth([this](bool ok, const std::string& error) { onAuth(ok, error); });
     return;
   }
   api.fetchMods([this](int status, const std::string& body, const std::string&) {
@@ -256,8 +258,7 @@ void App::onAuth(bool ok, const std::string& error) {
     authFailed = true;
     authReady = false;
     authError = error;
-    if (error == "official") showToast("Official server is not supported yet. Add a custom server.", 4.0);
-    else showToast("Sign-in failed: " + error, 4.0);
+    showToast(server.official ? ("Official server sign-in failed: " + error) : ("Sign-in failed: " + error), 4.0);
     return;
   }
   authFailed = false;
@@ -342,7 +343,7 @@ void App::chooseModeCard(const std::string& modeKey) {
   const ModeInfo* m = data.mode(modeKey);
   if (!m) return;
   if (!authReady) {
-    if (authFailed) showToast(authError == "official" ? "Official server is not supported yet." : ("Sign-in failed: " + authError), 4.0);
+    if (authFailed) showToast("Sign-in failed: " + authError, 4.0);
     else showToast("Connecting...", 2.0);
     return;
   }
@@ -387,7 +388,7 @@ void App::sendRoomAction(const std::string& action, const ojson& payload, bool a
   ojson p = payload.is_object() ? payload : ojson::object();
   p["mode"] = roomMode;
   p["roomId"] = roomId;
-  api.callFunction(action, p, [this, cb](bool ok, const ojson& res, const std::string& err) {
+  api.callFunction(action, p, [this, cb, action](bool ok, const ojson& res, const std::string& err) {
     if (!ok && cb) cb(false, res, err);
     else if (cb) cb(true, res, err);
   });
@@ -454,7 +455,7 @@ void App::onRoomWatchStatus(long status) {
 
 void App::onRoomSnapshot(const ojson& doc) {
   if (roomId.empty()) return;
-  if (doc.is_null() || !doc.is_object()) {
+  if (doc.is_null() || !doc.is_object() || doc.empty()) {
     if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
     battle.reset();
     roomHasGame = false;
@@ -544,12 +545,26 @@ void App::drawDialogTrainingCount() {
   float gridW = cols * cellW + (cols - 1) * gapX;
   float gx = x + (w - gridW) / 2;
   float gy = y + 25 + 60 + 15;
-  int idx = 0;
-  for (int count = minP; count <= maxP; count++, idx++) {
-    int row = idx / cols, col = idx % cols;
-    if (idx == 0) col = (count - 1) % 3;
+  // CSS grid auto-placement: the first number is pinned to column (count - 1) % 3, and
+  // the rest fill the remaining cells in row-major order.
+  const int maxRows = 6;
+  bool occupied[maxRows][3] = {};
+  int pinnedCol = (minP - 1) % 3;
+  occupied[0][pinnedCol] = true;
+  int ar = 0, ac = 0;
+  for (int count = minP; count <= maxP; count++) {
+    int row, col;
+    if (count == minP) {
+      row = 0; col = pinnedCol;
+    } else {
+      while (ar < maxRows && occupied[ar][ac]) { ac++; if (ac >= 3) { ac = 0; ar++; } }
+      if (ar >= maxRows) break;
+      row = ar; col = ac;
+      occupied[ar][ac] = true;
+      ac++;
+      if (ac >= 3) { ac = 0; ar++; }
+    }
     Rect br{gx + col * (cellW + gapX), gy + row * (cellH + gapY), cellW, cellH};
-    if (br.y + br.h > y + h - 10) break;
     p.rect(br.x, br.y, br.w, br.h, theme::brandBlue, 10);
     p.text(std::to_string(count), br.x, br.y, 50, true, theme::lavender, 70, Align::Center, br.w, true);
     drawPressOverlay(*this, br, 10);
@@ -561,32 +576,32 @@ void App::drawDialogTrainingCount() {
       return;
     }
   }
-  // Clicking outside closes.
   Rect panel{x, y, w, h};
-  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
 void App::drawDialogTiebreak() {
   const Rules& r = data.rules();
-  int n = (int)r.tiebreakValues.size() + 1;
-  int rows = (n + (n % 2 == 0 ? 0 : 1)) / 2; // approximate grid rows with spanning first/last
-  // The browser layout: 2 columns 200px, gap 20px; first spans both when even, last always spans both.
-  std::vector<std::pair<int, std::pair<int, int>>> layout; // {value or -1, {col, span}}
-  int row = 0, col = 0;
-  if (n % 2 == 0) { layout.push_back({0, {0, 2}}); col = 0; row = 1; }
-  for (int i = 0; i < (int)r.tiebreakValues.size(); i++) {
-    int remainingIncludingNone = (int)r.tiebreakValues.size() - i + 1;
-    if (remainingIncludingNone == 1) { layout.push_back({r.tiebreakValues[i], {0, 2}}); row++; break; }
-    layout.push_back({r.tiebreakValues[i], {col, 1}});
-    col++;
-    if (col == 2) { col = 0; row++; }
+  // Options: each Apocalypse value, then "None". The first option spans both columns when
+  // the count is even, and the last ("None") always spans both, like the browser client.
+  std::vector<int> values = r.tiebreakValues;
+  values.push_back(-1);
+  int n = (int)values.size();
+  struct Item { int value; int col; int span; int row; };
+  std::vector<Item> layout;
+  int col = 0, row = 0;
+  for (int i = 0; i < n; i++) {
+    int span = ((i == 0 && n % 2 == 0) || i == n - 1) ? 2 : 1;
+    if (span == 2) {
+      if (col > 0) { col = 0; row++; }
+      layout.push_back({values[i], 0, 2, row});
+      row++;
+    } else {
+      layout.push_back({values[i], col, 1, row});
+      col++;
+      if (col == 2) { col = 0; row++; }
+    }
   }
-  layout.push_back({-1, {0, 2}});
-  rows = 0;
-  for (auto& l : layout) rows = std::max(rows, l.second.second == 2 ? rows + 1 : rows + 1);
-  // Compute actual row count from items:
-  int totalRows = 0, c = 0;
-  for (auto& l : layout) { if (c == 0) totalRows++; c += l.second.second; if (c >= 2) c = 0; }
 
   float w = 480, h = 380;
   float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
@@ -595,41 +610,34 @@ void App::drawDialogTiebreak() {
   float gw = 2 * 200 + 20;
   float gx = x + (w - gw) / 2;
   float gy = y + 23 + 50 + 15;
-  int curRow = 0, curCol = 0;
-  for (auto& l : layout) {
-    int span = l.second.second;
-    float bx = gx + curCol * 220;
-    float by = gy + curRow * 70;
-    float bw = span == 2 ? 420 : 200;
+  for (auto& item : layout) {
+    float bx = gx + item.col * 220;
+    float by = gy + item.row * 70;
+    float bw = item.span == 2 ? 420 : 200;
     Rect br{bx, by, bw, 50};
-    bool none = l.first < 0;
+    bool none = item.value < 0;
     if (none) {
       p.rect(br.x, br.y, br.w, br.h, theme::brand, 25, 2, theme::mint);
       p.text(data.text("private", "tiebreakNone"), br.x, br.y, 35, false, theme::mint, 50, Align::Center, br.w, true);
     } else {
       p.rect(br.x, br.y, br.w, br.h, theme::mint, 25);
-      float tx = br.x + (br.w - 120) / 2;
-      std::string val = std::to_string(l.first);
-      // "G.F." + bold pink-light value, centred as a group.
+      std::string val = std::to_string(item.value);
       float gfW = p.measure("G.F.", 35, true) + p.measure(val, 35, true);
       float gx0 = br.x + (br.w - gfW) / 2;
       p.text("G.F.", gx0, br.y, 35, true, theme::orangeDark, 50);
       p.text(val, gx0 + p.measure("G.F.", 35, true), br.y, 35, true, theme::pinkLight, 50);
-      (void)tx; (void)val;
     }
     drawPressOverlay(*this, br, 25);
     if (clicked(br)) {
       play("click");
-      config.trainingTiebreakGF = l.first;
+      config.trainingTiebreakGF = item.value;
       saveConfig();
       closeDialog();
       return;
     }
-    curCol += span;
-    if (curCol >= 2) { curCol = 0; curRow++; }
   }
   Rect panel{x, y, w, h};
-  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
 void App::drawDialogAbandon() {
@@ -645,7 +653,7 @@ void App::drawDialogAbandon() {
     leaveRoom();
   }
   Rect panel{x, y, w, h};
-  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
 void App::drawDialogServers() {
@@ -720,7 +728,7 @@ void App::drawDialogServers() {
   p.text("Close", close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
   drawPressOverlay(*this, close, 8);
   if (clicked(close)) { play("click"); closeDialog(); return; }
-  if (mouseUpThisFrame && uiLayer == 1 && !contains(Rect{x, y, w, 520}, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(Rect{x, y, w, 520}, mx, my)) closeDialog();
 }
 
 void App::drawDialogLanguage() {
@@ -741,7 +749,7 @@ void App::drawDialogLanguage() {
     drawPressOverlay(*this, br, 10);
     if (clicked(br)) { play("click"); setLanguage(keys[i]); return; }
   }
-  if (mouseUpThisFrame && uiLayer == 1 && !contains(Rect{x, y, w, h}, mx, my)) closeDialog();
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(Rect{x, y, w, h}, mx, my)) closeDialog();
 }
 
 void App::drawDialogs() {
@@ -784,13 +792,6 @@ void App::drawTopBar() {
     p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Left, fr.w - 12, true);
     drawPressOverlay(*this, sb, 5);
     if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
-  } else if (screen == Screen::Settings) {
-    Rect sb{10, 0, 190, 30};
-    Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
-    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
-    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Left, fr.w - 12, true);
-    drawPressOverlay(*this, sb, 5);
-    if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
   } else if (canGoBack()) {
     Rect br{0, 0, 120, 30};
     face(br, icons::BACK_ICON, "", true);
@@ -801,6 +802,19 @@ void App::drawTopBar() {
   if (screen == Screen::Settings) title = data.text("settings", "settings");
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
+  // Doom counter (G.F.) shown during a battle.
+  if (screen == Screen::Battle && battle && battle->hasStarted) {
+    bool limited = battle->doomLimit >= 0;
+    bool dark = limited && battle->doomCount >= battle->doomLimit;
+    float w = limited ? 160 : 120, x = limited ? 460 : 480;
+    p.rect(x, 1, w, 28, dark ? theme::ink : theme::mint, 14, 2, theme::brand);
+    std::string head = "G.F.";
+    std::string rest = std::to_string(battle->doomCount) + (limited ? "/" + std::to_string(battle->doomLimit) : "");
+    float tw = p.measure(head, 20, true) + p.measure(rest, 20, true);
+    float tx = x + (w - tw) * 0.5f;
+    p.text(head, tx, 1, 20, true, theme::orangeDark, 24, Align::Left, 0);
+    p.text(rest, tx + p.measure(head, 20, true), 1, 20, true, theme::pinkLight, 24, Align::Left, 0);
+  }
   // Reference button on the right.
   Rect rb{880, 0, 200, 30};
   face(rb, icons::REFERENCE_ICON, data.text("reference", "reference"), false);
@@ -898,6 +912,7 @@ void App::draw() {
   }
 
   mouseUpThisFrame = false;
+  dialogJustOpened = false;
   keyBackspace = keyEnter = keyEscape = keyDelete = false;
   textInput.clear();
   vk.endFrame();
@@ -992,8 +1007,95 @@ int App::run() {
 
     network.drain();
     frameNow = monotonicMs();
+    api.poll(gf::nowMs());
     nowMs = (double)(frameNow - startMs);
     if (battle) battle->tick(frameNow);
+    if (opts.autoPlay && battle && !battle->isPlaying() && nowMs - lastAutoMs > 320.0) {
+      auto& b = *battle;
+      auto cardOf = [&](int key) -> const HandCardState* { return b.findCardByKey(key); };
+      auto modelOf = [&](const HandCardState* c) -> const ItemDef* {
+        if (!c || !c->modelId) return nullptr;
+        return data.cardOrNull(c->fakeModelId ? c->fakeModelId : c->modelId);
+      };
+      auto deselectAll = [&]() {
+        auto keys = b.chosenKeys;
+        for (auto it = keys.rbegin(); it != keys.rend(); ++it) b.toggleCard(*it);
+      };
+      if (b.phase == BattlePhase::Attack) {
+        if (b.chosenKeys.empty()) {
+          bool picked = false;
+          // Prefer a normal hand card. Skip costly miracles we cannot pay for.
+          for (auto& c : b.hand) {
+            if (!b.canChoose(c)) continue;
+            const ItemDef* m = modelOf(&c);
+            if (!m) continue;
+            if (m->isMiracle() && m->cost > (b.self() ? b.self()->mp : 0)) continue;
+            if (m->ability == "discard" || m->ability == "sacrifice" || m->ability == "sell") continue;
+            b.toggleCard(c.key);
+            picked = true;
+            break;
+          }
+          if (!picked) {
+            // Discard / sell / sacrifice: use the trade card first, then a second card.
+            if (b.hasTrade && b.canChoose(b.tradeCard)) {
+              const ItemDef* tm = modelOf(&b.tradeCard);
+              bool isSell = tm && tm->ability == "sell";
+              if (!isSell) { b.toggleCard(b.tradeCard.key); picked = true; }
+              else {
+                // sell: hand card first, then a customer
+                for (auto& c : b.hand) if (b.canChoose(c)) { b.toggleCard(c.key); picked = true; break; }
+              }
+            }
+          }
+          if (picked) lastAutoMs = nowMs;
+          else if (b.hasTrade) { b.toggleCard(b.tradeCard.key); lastAutoMs = nowMs; }
+        } else {
+          const HandCardState* first = cardOf(b.chosenKeys[0]);
+          const ItemDef* m = modelOf(first);
+          std::string ability = m ? m->ability : "";
+          int need = (ability == "discard" || ability == "sacrifice" || ability == "sell") ? 2 : 1;
+          if ((int)b.chosenKeys.size() < need) {
+            bool picked = false;
+            for (auto& c : b.hand) {
+              if (std::find(b.chosenKeys.begin(), b.chosenKeys.end(), c.key) != b.chosenKeys.end()) continue;
+              if (!b.canChoose(c)) continue;
+              b.toggleCard(c.key);
+              picked = true;
+              break;
+            }
+            if (!picked) deselectAll();
+          } else {
+            auto selected = b.chosenModels();
+            bool hasWeapon = false;
+            for (auto& c : b.hand) { const ItemDef* cm = modelOf(&c); if (cm && !c.used && cm->isWeapon()) { hasWeapon = true; break; } }
+            std::string alert = validateItemAction(selected, b.self() ? b.self()->mp : 0, false, selected.empty() && hasWeapon);
+            if (!alert.empty()) deselectAll();
+            else b.submit();
+          }
+          lastAutoMs = nowMs;
+        }
+      } else if (b.phase == BattlePhase::Defense) {
+        if (b.chosenKeys.empty()) {
+          bool picked = false;
+          for (auto& c : b.hand) {
+            if (c.used || !b.canChoose(c)) continue;
+            const ItemDef* m = modelOf(&c);
+            if (!m) continue;
+            if (m->isMiracle() && m->cost > (b.self() ? b.self()->mp : 0)) continue;
+            b.toggleCard(c.key);
+            picked = true;
+            break;
+          }
+          if (!picked) b.submit();
+        } else {
+          b.submit();
+        }
+        lastAutoMs = nowMs;
+      } else if (b.phase == BattlePhase::Purchase) {
+        b.answerOffer(false);
+        lastAutoMs = nowMs;
+      }
+    }
 
     if (!opts.screenshot.empty() && !shotRequested && frameCount >= std::max(0, targetFrames - 1)) {
       vk.requestScreenshot(opts.screenshot);
@@ -1020,18 +1122,7 @@ int App::run() {
 
 // ---------------------------------------------------------------- main
 
-static void crashHandler(int sig) {
-  void* frames[32];
-  int n = backtrace(frames, 32);
-  fprintf(stderr, "CRASH signal %d\n", sig);
-  backtrace_symbols_fd(frames, n, 2);
-  signal(sig, SIG_DFL);
-  raise(sig);
-}
-
 int main(int argc, char** argv) {
-  signal(SIGSEGV, crashHandler);
-  signal(SIGABRT, crashHandler);
   gf::App app;
   if (!app.init(argc, argv)) return 1;
   return app.run();

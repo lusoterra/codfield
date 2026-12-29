@@ -145,7 +145,12 @@ Identity loadIdentity(const std::string& serverUrl) {
     ojson j = ojson::parse(text);
     std::string key = normalizeUrl(serverUrl);
     if (j.contains(key) && j[key].is_object()) {
-      return Identity{j[key].value("uid", std::string()), j[key].value("token", std::string())};
+      Identity id;
+      id.uid = j[key].value("uid", std::string());
+      id.token = j[key].value("token", std::string());
+      id.refresh = j[key].value("refresh", std::string());
+      id.expiresAt = j[key].value("expiresAt", (uint64_t)0);
+      return id;
     }
   } catch (...) {}
   return {};
@@ -158,7 +163,10 @@ void saveIdentity(const std::string& serverUrl, const Identity& id) {
   if (ok && !text.empty()) {
     try { j = ojson::parse(text); } catch (...) { j = ojson::object(); }
   }
-  j[normalizeUrl(serverUrl)] = {{"uid", id.uid}, {"token", id.token}};
+  ojson entry = {{"uid", id.uid}, {"token", id.token}};
+  if (!id.refresh.empty()) entry["refresh"] = id.refresh;
+  if (id.expiresAt) entry["expiresAt"] = id.expiresAt;
+  j[normalizeUrl(serverUrl)] = entry;
   writeFile(identitiesFile(), j.dump(2) + "\n");
   // Tokens are credentials: keep the file private to the user.
   ::chmod(identitiesFile().c_str(), 0600);

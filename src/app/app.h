@@ -38,6 +38,7 @@ struct LaunchOptions {
   std::string nameOverride;
   bool startTraining = false;
   bool autoEnter = false;
+  bool autoPlay = false;
   int trainingPlayers = 0;
   int exitAfterMs = 0;
   std::string languageOverride;
@@ -92,6 +93,7 @@ class App {
   // UI state.
   Screen screen = Screen::Home;
   Dialog dialog = Dialog::None;
+  bool dialogJustOpened = false;
   std::string toast;
   double toastUntil = 0;
   std::string lastModsJson; // raw mods content currently applied
@@ -124,6 +126,8 @@ class App {
   bool hasUpdatedAccount = false;
   std::string lastSetupDump;
   int lastVolume = 50;
+  double lastAutoMs = -10000.0;
+  int autoAlertCount = 0;
 
   // Helper/query methods.
   bool interactive() const { return dialog == Dialog::None || uiLayer == 1; }

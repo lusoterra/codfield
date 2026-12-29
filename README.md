@@ -23,9 +23,10 @@ Then run `./build/godfield`. Assets are read from `assets/` next to the source t
 
 ## Servers
 
-The official godfield.net server is listed in the server selector but is not implemented
-yet (it uses Firebase and a different API). Add custom servers in the Server dialog on the
-Home/Settings screen, or edit the XDG config file:
+The official godfield.net server is built in and works for Training against bots (anonymous
+Firebase sign-in, Firestore document polling and Cloud Function calls). Only Training is used
+there on purpose; other modes are not wired up yet. Add custom Dogfield servers in the Server
+dialog on the Home/Settings screen, or edit the XDG config file:
 
 `$XDG_CONFIG_HOME/godfield-native/config.json` (default `~/.local/share` is not used for
 config; the usual default is `~/.config/godfield-native/config.json`):
@@ -45,14 +46,17 @@ Accounts are created anonymously through `POST /api/auth`; the bearer token is k
 server in `$XDG_DATA_HOME/godfield-native/identities.json` (mode 0600). Nothing about a
 private server is compiled into the binary.
 
-Command line: `--server URL` forces a server for this run, `--name NAME`, `--lang CODE`,
-`--start-training` (connect, create a training room and start a battle against bots),
-`--screenshot FILE --frames N` for capture tests.
+Command line: `--server URL` forces a server for this run (`official` or a URL), `--name NAME`,
+`--lang CODE`, `--auto-enter`, `--start-training` (connect, create a training room and start a
+battle against bots), `--training-players N`, `--autoplay` (plays training turns automatically,
+useful for tests), `--screenshot FILE --frames N` for capture tests.
 
 ## What works
 
 - Local custom server: anonymous auth, `/mods.json` (data-only mods: added cards, modes,
   rules, locales), user counts, rooms and SSE watches with `reopen` handling.
+- Official server: anonymous Firebase auth with refresh tokens, Cloud Function actions and
+  Firestore polling; Training against bots only.
 - Home, mode menu, training room (trainee count and Apocalypse pickers), settings,
   language selection, server list, volume control, interface-mod toggles.
 - Training battles against server bots: dealing, event playback with the original timing,
@@ -63,9 +67,10 @@ Command line: `--server URL` forces a server for this run, `--name NAME`, `--lan
 
 ## Not yet
 
-- Official server support.
+- Official server modes other than Training.
 - Private rooms, lobbies, duel matchmaking, chat, records, Bible/reference pages.
-- Some rarer animations/effects and the hover card preview.
+- Some rarer animations/effects (darkness/fog clip transitions, exact CSS easing) and some
+  reference tooltips.
 - Touch/phone layouts.
 
 ## Assets

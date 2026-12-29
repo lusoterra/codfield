@@ -57,6 +57,11 @@ struct ItemSummary {
   std::string primary, secondary, markup;
 };
 
+struct PreviewState {
+  int modelId = -1;
+  BubbleOpts opts;
+};
+
 static ItemSummary summarizeItem(const GameData& d, const ItemDef& item, const BubbleOpts& o) {
   ItemSummary s;
   auto game = [&](const std::string& k) { return d.game(k); };
@@ -273,7 +278,7 @@ static PanelLook panelLook(App& app, Battle& b, int side) {
     const ItemDef& first = *attackItems[0];
     int category = first.ability == "categoryWeapons" ? 1 : d.categoryIndex(first.category);
     std::string element;
-    if (!ps.isFiltered) element = getAttackElement(attackItems);
+    if (!b.board.panels[attackSide].isFiltered) element = getAttackElement(attackItems);
     response = weaponResponseAction(*answer, category, element);
   }
   if (!response.empty()) {
@@ -312,7 +317,7 @@ static void drawPanel(App& app, Battle& b, int side) {
 
 // ---------------------------------------------------------------- board / effects
 
-static void drawBoard(App& app, Battle& b) {
+static void drawBoard(App& app, Battle& b, PreviewState& preview) {
   auto& p = app.p;
   const double t = (double)app.frameNow;
 
@@ -362,6 +367,10 @@ static void drawBoard(App& app, Battle& b) {
       if (c.showDamage >= 0) { o.showDamage = c.showDamage; o.showAttackDamage = c.showAttackDamage; }
       if (c.hitRateOverride >= 0) o.hitRateOverride = c.hitRateOverride;
       o.mpBoost = c.mpBoost; o.cpTaken = c.cpTaken; o.counterCurse = c.counterCurse;
+      if (preview.modelId < 0 && app.hover(Rect{x, y, 300, 90})) {
+        preview.modelId = c.modelId;
+        preview.opts = o;
+      }
       if (c.fading && c.fadingModelId > 0) {
         float k = clamp01((float)((t - c.fadingStart) / 750.0));
         drawItemBubble(app, app.data.card(c.fadingModelId), x, y, &o, 1.0f - k);
@@ -711,7 +720,7 @@ static CardLabel labelOf(App& app, Battle& b, const HandCardState& card, const I
   return out;
 }
 
-static void drawHandCard(App& app, Battle& b, HandCardState& card, float x, float y, bool isTrade) {
+static void drawHandCard(App& app, Battle& b, HandCardState& card, float x, float y, bool isTrade, PreviewState* preview = nullptr) {
   auto& p = app.p;
   const double t = (double)app.frameNow;
   Rect face{x, y, 80, 80};
@@ -747,6 +756,11 @@ static void drawHandCard(App& app, Battle& b, HandCardState& card, float x, floa
     }
   }
   p.popClip();
+  bool choosingNow = b.phase == BattlePhase::Attack || b.phase == BattlePhase::Defense;
+  if (preview && preview->modelId < 0 && !card.cover && app.hover(face) && (!choosingNow || canChoose)) {
+    const ItemDef* shown = card.fakeModelId ? app.data.cardOrNull(card.fakeModelId) : real;
+    if (shown) preview->modelId = shown->id;
+  }
   if (card.used) {
     Rect ur{x + 80 - 22, y + 2, 20, 20};
     p.rect(ur.x, ur.y, ur.w, ur.h, theme::page, 5);
@@ -787,8 +801,9 @@ static void drawHandCard(App& app, Battle& b, HandCardState& card, float x, floa
   }
 }
 
-static void drawHand(App& app, Battle& b) {
+static void drawHand(App& app, Battle& b, PreviewState& preview) {
   auto& p = app.p;
+  const double t = (double)app.frameNow;
   int count = (int)b.hand.size();
   int rows = 2, cols = 9;
   if (count > 18) {
@@ -810,12 +825,24 @@ static void drawHand(App& app, Battle& b) {
     int col = cell % cols, row = cell / cols;
     float x = handX + col * 82.0f;
     float y = handY + 88.0f + row * 102.0f;
-    drawHandCard(app, b, card, x, y, false);
+    if (card.animFromCell >= 0) {
+      float k = clamp01((float)((t - card.animStart) / 500.0));
+      if (k >= 1.0f) {
+        card.animFromCell = -1;
+      } else {
+        float e = easeOut(k);
+        int oc = card.animFromCell % cols, orow = card.animFromCell / cols;
+        float ox = handX + oc * 82.0f, oy = handY + 88.0f + orow * 102.0f;
+        x = ox + (x - ox) * e;
+        y = oy + (y - oy) * e;
+      }
+    }
+    drawHandCard(app, b, card, x, y, false, &preview);
   }
   p.popClip();
   if (b.hasTrade) {
     HandCardState& trade = b.tradeCard;
-    drawHandCard(app, b, trade, 2 * HALF - 14, BY + 367, true);
+    drawHandCard(app, b, trade, 2 * HALF - 14, BY + 367, true, &preview);
   }
 }
 
@@ -1029,11 +1056,15 @@ void drawBattleScreen(App& app) {
     }
   }
   // Clip battle content to the stage body.
-  drawBoard(app, b);
+  PreviewState preview;
+  drawBoard(app, b, preview);
   drawEffects(app, b);
-  if (b.hasStarted) drawHand(app, b);
+  if (b.hasStarted) drawHand(app, b, preview);
   drawRoster(app, b);
   if (b.hasStarted) drawCommandUi(app, b);
+  if (preview.modelId > 0) {
+    drawItemBubble(app, app.data.card(preview.modelId), 770, BY + 420, &preview.opts);
+  }
 }
 
 } // namespace gf

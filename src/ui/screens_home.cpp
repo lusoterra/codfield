@@ -37,7 +37,7 @@ void drawHome(App& app) {
   // Connection feedback at the bottom of the page.
   if (!app.authReady) {
     std::string msg;
-    if (app.authFailed) msg = app.authError == "official" ? "Official server is not ready yet. Use Server to add a custom server." : "Server sign-in failed: " + app.authError;
+    if (app.authFailed) msg = "Server sign-in failed: " + app.authError;
     else msg = "Connecting...";
     if (!msg.empty()) p.text(msg, 0, 630, 22, true, theme::cream, 28, Align::Center, 1080, true);
   }
