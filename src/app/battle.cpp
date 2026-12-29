@@ -1034,7 +1034,7 @@ bool Battle::canChoose(const HandCardState& card) const {
 
 void Battle::toggleCard(int key) {
   HandCardState* card = findCardByKey(key);
-  if (!card || isPlaying_ || (phase != BattlePhase::Attack && phase != BattlePhase::Defense)) return;
+  if (!card || app.replayActive || isPlaying_ || (phase != BattlePhase::Attack && phase != BattlePhase::Defense)) return;
   bool chosen = std::find(chosenKeys.begin(), chosenKeys.end(), key) != chosenKeys.end();
   if (!chosen && !canChoose(*card)) return;
   playSfx(chosen ? "cancel-item" : "select-item");
@@ -1117,7 +1117,7 @@ void Battle::aimAt(int fighterId) {
 }
 
 void Battle::changeExchange(const std::string& stat, int amount) {
-  if (!hasExchange) return;
+  if (app.replayActive || !hasExchange) return;
   playSfx("increase");
   const Rules& r = app.data.rules();
   int maxTarget = stat == "mp" ? r.maxMp : r.maxCp;
@@ -1129,7 +1129,7 @@ void Battle::changeExchange(const std::string& stat, int amount) {
 }
 
 void Battle::submit() {
-  if (isPlaying_ || (phase != BattlePhase::Attack && phase != BattlePhase::Defense)) return;
+  if (app.replayActive || isPlaying_ || (phase != BattlePhase::Attack && phase != BattlePhase::Defense)) return;
   FighterState* sf = self();
   if (!sf) return;
   bool defending = phase == BattlePhase::Defense;
@@ -1188,7 +1188,7 @@ void Battle::submit() {
 }
 
 void Battle::answerOffer(bool bought) {
-  if (isPlaying_ || phase != BattlePhase::Purchase) return;
+  if (app.replayActive || isPlaying_ || phase != BattlePhase::Purchase) return;
   playSfx("command");
   phase = BattlePhase::None;
   ojson payload = ojson::object();

@@ -34,6 +34,17 @@ void drawHome(App& app) {
     app.play("click");
     app.submitName(app.nameInput);
   }
+  // Saved replays library.
+  Rect replays{formX + 120, submit.y + submit.h + 24, 240, 48};
+  p.rect(replays.x, replays.y, replays.w, replays.h, theme::brandBlue, 12);
+  p.text(app.data.nativeText("replays.title"), replays.x, replays.y, 24, true, theme::mint, replays.h, Align::Center, replays.w);
+  drawPressOverlay(app, replays, 12);
+  if (app.clicked(replays)) {
+    app.play("click");
+    app.refreshReplayList();
+    app.replayOpen = true;
+    app.pageScroll = 0;
+  }
 
   // Connection feedback at the bottom of the page (not shown while offline
   // on first launch, before any server was selected).

@@ -44,6 +44,7 @@ add_executable(godfield
   src/ui/screens_battle.cpp
   src/ui/screens_settings.cpp
   src/ui/screens_bible.cpp
+  src/ui/screens_replay.cpp
   src/platform.cpp
 )
 

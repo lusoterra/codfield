@@ -136,6 +136,18 @@ class App {
   std::string roomId;
   bool roomMember = false;
   bool joiningRoom = false;
+  // Replay recording (live snapshots) and playback state.
+  bool replayActive = false;
+  bool replayOpen = false;
+  std::vector<ojson> replaySnaps;
+  ojson replaySetup;
+  std::string replaySelfUid;
+  std::string replayPrevModsJson;
+  uint64_t replayLastCount = 0;
+  bool replaySaved = false;
+  std::string pendingReplayPath;
+  struct ReplayEntry { std::string path, title, mode, savedAt; };
+  std::vector<ReplayEntry> replayFiles;
   bool recoveringRoom = false; // re-auth + watch recreation after a server restart
   int roomRecoverAttempts = 0;
   bool recoveringUserCount = false;
@@ -173,6 +185,13 @@ class App {
   bool applyAccountJson(const std::string& text);
   void pickAccountFileForExport();
   void pickAccountFileForImport();
+  // Replay files (saved locally under the data dir, shareable JSON).
+  std::string replaysDir();
+  void refreshReplayList();
+  bool saveReplayToFile();
+  bool playReplayFile(const std::string& path);
+  void exitReplay();
+  void pickReplayFile();
   std::string pendingExportJson;
   std::string pendingExportPath;
   std::string pendingImportPath;
@@ -235,6 +254,7 @@ void drawSettings(App& app);
 void drawBible(App& app);
 void drawPrivacyPage(App& app);
 void drawCreditsPage(App& app);
+void drawReplaysPage(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

@@ -1065,6 +1065,14 @@ void drawBattleScreen(App& app) {
   if (preview.modelId > 0) {
     drawItemBubble(app, app.data.card(preview.modelId), 770, BY + 420, &preview.opts);
   }
+  // Save the finished battle as a replay file (live games only, not in playback).
+  if (b.isOver && !app.replayActive && !app.replaySaved && app.replaySnaps.size() > 1) {
+    Rect save{390, BY + 430, 300, 54};
+    p.rect(save.x, save.y, save.w, save.h, theme::brandBlue, 12);
+    p.text(app.data.nativeText("replays.save"), save.x, save.y, 26, true, theme::mint, save.h, Align::Center, save.w, true);
+    drawPressOverlay(app, save, 12);
+    if (app.clicked(save)) app.saveReplayToFile();
+  }
 }
 
 } // namespace gf

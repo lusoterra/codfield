@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <unistd.h>
 
 #include "config.h"
@@ -83,6 +85,147 @@ void App::pickAccountFileForExport() {
 void App::pickAccountFileForImport() {
   SDL_DialogFileFilter filters[] = {{"JSON", "json"}};
   SDL_ShowOpenFileDialog(accountOpenCallback, this, window, filters, 1, nullptr, false);
+}
+
+static void replayOpenCallback(void* userdata, const char* const* filelist, int) {
+  auto* app = (App*)userdata;
+  if (app && filelist && filelist[0]) app->pendingReplayPath = filelist[0];
+}
+
+std::string App::replaysDir() {
+  std::string dir = pathJoin(dataDir(), "replays");
+  ensureDir(dir);
+  return dir;
+}
+
+void App::refreshReplayList() {
+  replayFiles.clear();
+  std::error_code ec;
+  std::vector<std::string> names;
+  for (const auto& e : std::filesystem::directory_iterator(replaysDir(), ec)) {
+    if (!e.is_regular_file(ec)) continue;
+    std::string p = e.path().string();
+    if (p.ends_with(".json")) names.push_back(p);
+  }
+  std::sort(names.begin(), names.end(), std::greater<std::string>());
+  for (auto& p : names) {
+    ReplayEntry entry;
+    entry.path = p;
+    entry.title = std::filesystem::path(p).stem().string();
+    try {
+      ojson j = ojson::parse(readFile(p));
+      if (j.is_object()) {
+        if (j.contains("savedAt") && j["savedAt"].is_string()) entry.savedAt = j["savedAt"].get<std::string>();
+        if (j.contains("mode") && j["mode"].is_string()) entry.mode = j["mode"].get<std::string>();
+        if (!entry.savedAt.empty() || !entry.mode.empty()) {
+          entry.title = entry.savedAt;
+          if (!entry.mode.empty()) {
+            if (!entry.title.empty()) entry.title += " · ";
+            entry.title += entry.mode;
+          }
+          if (j.contains("snapshots") && j["snapshots"].is_array() && !j["snapshots"].empty() &&
+              j["snapshots"][0].is_object() && j["snapshots"][0].contains("players") &&
+              j["snapshots"][0]["players"].is_array()) {
+            entry.title += " · " + std::to_string(j["snapshots"][0]["players"].size()) + "P";
+          }
+        }
+      }
+    } catch (...) {}
+    replayFiles.push_back(entry);
+  }
+}
+
+bool App::saveReplayToFile() {
+  if (replaySnaps.size() < 2) return false;
+  std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char stamp[32];
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+  char savedAt[32];
+  std::strftime(savedAt, sizeof(savedAt), "%Y-%m-%d %H:%M", &tm);
+  std::string mode = roomMode.empty() ? std::string("training") : roomMode;
+  std::string name = std::string(stamp) + "_" + mode + ".json";
+  ojson doc = ojson::object();
+  doc["format"] = "godfield-replay";
+  doc["version"] = 1;
+  doc["mode"] = mode;
+  doc["savedAt"] = savedAt;
+  doc["selfUserId"] = replaySelfUid;
+  if (replaySetup.is_object()) doc["setup"] = replaySetup;
+  if (!lastModsJson.empty()) {
+    try { doc["mods"] = ojson::parse(lastModsJson); } catch (...) {}
+  }
+  doc["snapshots"] = replaySnaps;
+  if (writeFile(pathJoin(replaysDir(), name), doc.dump(2))) {
+    replaySaved = true;
+    showToast(data.nativeText("replays.saved"), 2.5);
+    return true;
+  }
+  return false;
+}
+
+bool App::playReplayFile(const std::string& path) {
+  try {
+    ojson j = ojson::parse(readFile(path));
+    if (!j.is_object() || !j.contains("snapshots") || !j["snapshots"].is_array() || j["snapshots"].empty())
+      throw std::runtime_error("bad replay shape");
+    std::string mode = (j.contains("mode") && j["mode"].is_string()) ? j["mode"].get<std::string>() : std::string("training");
+    if (mode.empty()) mode = "training";
+    std::string selfUid = (j.contains("selfUserId") && j["selfUserId"].is_string())
+                              ? j["selfUserId"].get<std::string>()
+                              : api.identity().uid;
+    // Swap in the replay's own mods/setup so its cards resolve correctly,
+    // restoring the live session's mods on exit.
+    replayPrevModsJson = lastModsJson;
+    if (j.contains("mods") && j["mods"].is_object()) data.setMods(j["mods"]);
+    else data.setMods(ojson());
+    if (j.contains("setup") && j["setup"].is_object())
+      data.enterSetup(mode, parseRoomSetup(j["setup"]));
+    else
+      data.enterSetup(mode, std::nullopt);
+    if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+    battle.reset();
+    roomMode = mode;
+    roomId.clear();
+    roomMember = false;
+    joiningRoom = false;
+    roomHasGame = true;
+    GameState first = decodeGameState(j["snapshots"][0]);
+    battle = std::make_unique<Battle>(*this, first, selfUid, mode);
+    replayActive = true;
+    replayOpen = false;
+    screen = Screen::Battle;
+    for (size_t i = 1; i < j["snapshots"].size(); i++) {
+      if (!j["snapshots"][i].is_object()) continue;
+      battle->receive(decodeGameState(j["snapshots"][i]));
+    }
+    return true;
+  } catch (...) {
+    battle.reset();
+    replayActive = false;
+    showToast(data.nativeText("replays.loadError"), 3.0);
+    return false;
+  }
+}
+
+void App::exitReplay() {
+  battle.reset();
+  replayActive = false;
+  roomHasGame = false;
+  if (!replayPrevModsJson.empty()) {
+    try { data.setMods(ojson::parse(replayPrevModsJson)); } catch (...) { data.setMods(ojson()); }
+  } else {
+    data.setMods(ojson());
+  }
+  theme::applyDarkMode(data.isModOn("dark-mode"));
+  data.enterSetup(roomMode.empty() ? std::string("training") : roomMode, std::nullopt);
+  screen = Screen::Menu;
+}
+
+void App::pickReplayFile() {
+  SDL_DialogFileFilter filters[] = {{"JSON", "json"}};
+  SDL_ShowOpenFileDialog(replayOpenCallback, this, window, filters, 1, nullptr, false);
 }
 
 bool App::init(int argc, char** argv) {
@@ -235,11 +378,13 @@ void App::closeDialog() {
 }
 
 bool App::canGoBack() const {
-  return privacyOpen || creditsOpen || bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
+  return replayActive || replayOpen || privacyOpen || creditsOpen || bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
 }
 
 void App::goBack() {
   play("click");
+  if (replayActive) { exitReplay(); return; }
+  if (replayOpen) { replayOpen = false; wheelDelta = 0; return; }
   if (creditsOpen) { creditsOpen = false; wheelDelta = 0; return; }
   if (privacyOpen) { privacyOpen = false; wheelDelta = 0; return; }
   if (bibleOpen) { bibleOpen = false; wheelDelta = 0; return; }
@@ -308,6 +453,7 @@ void App::toggleBible() {
   if (dialog != Dialog::None) closeDialog();
   privacyOpen = false;
   creditsOpen = false;
+  replayOpen = false;
   bibleOpen = !bibleOpen;
   wheelDelta = 0;
   if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
@@ -317,6 +463,7 @@ void App::toggleSettings() {
   play("click");
   privacyOpen = false;
   creditsOpen = false;
+  replayOpen = false;
   if (screen == Screen::Settings) screen = config.userName.empty() ? Screen::Home : Screen::Menu;
   else screen = Screen::Settings;
   activeFieldId.clear();
@@ -337,6 +484,10 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   recoveringRoom = false;
   roomRecoverAttempts = 0;
   recoveringUserCount = false;
+  replaySnaps.clear();
+  replaySaved = false;
+  replayLastCount = 0;
+  replayActive = false;
   roomState = RoomState{};
   roomMode.clear();
   roomId.clear();
@@ -522,6 +673,9 @@ void App::enterRoom(const std::string& mode, const std::string& id) {
   roomState = RoomState{};
   lastSetupDump.clear();
   battle.reset();
+  replaySnaps.clear();
+  replaySaved = false;
+  replayLastCount = 0;
   activeFieldId.clear();
   activeBuffer = nullptr;
   activeSubmit = nullptr;
@@ -555,6 +709,9 @@ void App::leaveRoom() {
   }
   if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
   battle.reset();
+  replaySnaps.clear();
+  replaySaved = false;
+  replayLastCount = 0;
   roomHasGame = false;
   roomMember = false;
   joiningRoom = false;
@@ -582,6 +739,7 @@ void App::startTraining() {
 }
 
 void App::resetGame() {
+  if (replayActive) return;
   play("click");
   sendRoomAction("reset-game", ojson::object(), false, [this](bool ok, const ojson&, const std::string&) {
     if (ok) { battle.reset(); roomHasGame = false; }
@@ -681,6 +839,17 @@ void App::onRoomSnapshot(const ojson& doc) {
 
   if (roomState.game) {
     const GameState& g = *roomState.game;
+    if (!battle) {
+      replaySnaps.clear();
+      replaySaved = false;
+      replaySelfUid = api.identity().uid;
+      replaySetup = (doc.contains("setup") && doc["setup"].is_object()) ? doc["setup"] : ojson();
+      replayLastCount = 0;
+    }
+    if (doc.contains("game") && doc["game"].is_object() && g.updateCount != replayLastCount) {
+      replaySnaps.push_back(doc["game"]);
+      replayLastCount = g.updateCount;
+    }
     if (!battle) {
       battle = std::make_unique<Battle>(*this, g, api.identity().uid, roomMode);
       roomHasGame = true;
@@ -1030,7 +1199,7 @@ void App::drawTopBar() {
   };
   bool settingsOrHome = screen == Screen::Home || screen == Screen::Settings;
   float titleX = 130;
-  if (screen == Screen::Home && !bibleOpen && !privacyOpen && !creditsOpen) {
+  if (screen == Screen::Home && !bibleOpen && !privacyOpen && !creditsOpen && !replayOpen) {
     // Server selector button (not part of the original page, kept small).
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
@@ -1045,7 +1214,8 @@ void App::drawTopBar() {
   }
   // Title.
   std::string title;
-  if (creditsOpen) title = data.nativeText("settings.credits");
+  if (replayOpen) title = data.nativeText("replays.title");
+  else if (creditsOpen) title = data.nativeText("settings.credits");
   else if (privacyOpen) title = data.text("settings", "privacyPolicy");
   else if (bibleOpen) title = data.text("reference", "reference");
   else if (screen == Screen::Settings) title = data.text("settings", "settings");
@@ -1162,7 +1332,9 @@ void App::draw() {
   // Body content clipped to the body region.
   p.pushClip(0, 30, 1080, 660);
   uiLayer = 0;
-  if (privacyOpen) {
+  if (replayOpen) {
+    drawReplaysPage(*this);
+  } else if (privacyOpen) {
     drawPrivacyPage(*this);
   } else if (creditsOpen) {
     drawCreditsPage(*this);
@@ -1182,7 +1354,7 @@ void App::draw() {
   drawTopBar();
   drawBottomBar();
 
-  if (dialog != Dialog::None && !bibleOpen && !privacyOpen && !creditsOpen) {
+  if (dialog != Dialog::None && !bibleOpen && !privacyOpen && !creditsOpen && !replayOpen) {
     uiLayer = 1;
     drawDialogs();
     uiLayer = 0;
@@ -1273,6 +1445,11 @@ int App::run() {
       else
         showToast(data.nativeText("settings.accountImportFailed"), 3.0);
       pendingExportJson.clear();
+    }
+    if (!pendingReplayPath.empty()) {
+      std::string path = pendingReplayPath;
+      pendingReplayPath.clear();
+      playReplayFile(path);
     }
     if (!pendingImportPath.empty()) {
       std::string path = pendingImportPath;
@@ -1445,7 +1622,7 @@ int App::run() {
     api.poll(gf::nowMs());
     nowMs = (double)(frameNow - startMs);
     if (battle) battle->tick(frameNow);
-    if (opts.autoPlay && battle && !battle->isPlaying() && nowMs - lastAutoMs > 320.0) {
+    if (opts.autoPlay && !replayActive && battle && !battle->isPlaying() && nowMs - lastAutoMs > 320.0) {
       auto& b = *battle;
       auto cardOf = [&](int key) -> const HandCardState* { return b.findCardByKey(key); };
       auto modelOf = [&](const HandCardState* c) -> const ItemDef* {
