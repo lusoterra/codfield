@@ -229,6 +229,9 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   roomHasGame = false;
   roomMember = false;
   joiningRoom = false;
+  recoveringRoom = false;
+  roomRecoverAttempts = 0;
+  recoveringUserCount = false;
   roomState = RoomState{};
   roomMode.clear();
   roomId.clear();
@@ -285,7 +288,7 @@ void App::onAuth(bool ok, const std::string& error) {
   authReady = true;
   authError.clear();
   if (userCountWatch) api.unwatch(userCountWatch);
-  userCountWatch = api.watchDoc("status/user_count", [this](const ojson& doc) { onUserCount(doc); });
+  startUserCountWatch();
   if (pendingEnter && !config.userName.empty()) {
     pendingEnter = false;
     submitName(config.userName);
@@ -296,6 +299,25 @@ void App::onAuth(bool ok, const std::string& error) {
 
 void App::onUserCount(const ojson& doc) {
   if (doc.is_object()) userCount = doc;
+}
+
+void App::startUserCountWatch() {
+  userCountWatch = api.watchDoc("status/user_count", [this](const ojson& doc) { onUserCount(doc); },
+                                [this](long status) { onUserCountStatus(status); });
+}
+
+void App::onUserCountStatus(long status) {
+  // A server restart can invalidate the session token: re-authenticate and
+  // recreate the watch with the fresh token instead of retrying a dead one.
+  if ((status == 403 || status == 401) && !recoveringUserCount) {
+    recoveringUserCount = true;
+    api.reauthenticate([this](bool ok) {
+      recoveringUserCount = false;
+      if (!ok) return;
+      if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
+      startUserCountWatch();
+    });
+  }
 }
 
 void App::switchServer(const ServerEntry& entry) {
@@ -458,18 +480,44 @@ void App::resetGame() {
 }
 
 void App::onRoomWatchStatus(long status) {
-  if (status == 403 || status == 404) {
-    if (!roomId.empty()) {
-      if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
-      battle.reset();
-      roomHasGame = false;
-      roomMember = false;
-      roomId.clear();
-      roomMode.clear();
-      data.enterSetup("training", std::nullopt);
-      screen = Screen::Menu;
-      showToast(status == 403 ? "You are no longer in this room." : "The room no longer exists.", 3.0);
+  auto eject = [this](long code) {
+    if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+    battle.reset();
+    roomHasGame = false;
+    roomMember = false;
+    roomId.clear();
+    roomMode.clear();
+    recoveringRoom = false;
+    roomRecoverAttempts = 0;
+    data.enterSetup("training", std::nullopt);
+    screen = Screen::Menu;
+    showToast(code == 403 ? "You are no longer in this room." : "The room no longer exists.", 3.0);
+  };
+  if (status == 404) {
+    if (!roomId.empty()) eject(status);
+    return;
+  }
+  if (status == 403 || status == 401) {
+    if (roomId.empty() || recoveringRoom) return;
+    if (roomRecoverAttempts >= 3) {
+      eject(status);
+      return;
     }
+    // The session was invalidated (typically a server restart). Re-authenticate
+    // and recreate the watch with the fresh token; the next snapshot rejoins
+    // the room automatically when membership was dropped.
+    recoveringRoom = true;
+    roomRecoverAttempts++;
+    std::string mode = roomMode, id = roomId;
+    showToast("Connection lost - reconnecting...", 3.0);
+    api.reauthenticate([this, mode, id](bool ok) {
+      recoveringRoom = false;
+      if (!ok || roomId != id || roomMode != mode) return;
+      if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+      std::string path = "modes/" + mode + "/rooms/" + id;
+      roomWatch = api.watchDoc(path, [this](const ojson& doc) { onRoomSnapshot(doc); },
+                               [this](long s) { onRoomWatchStatus(s); });
+    });
   }
 }
 
@@ -486,6 +534,7 @@ void App::onRoomSnapshot(const ojson& doc) {
     screen = Screen::Menu;
     return;
   }
+  roomRecoverAttempts = 0;
   // Setup (mods and rules) can change between battles.
   std::string dump = doc.contains("setup") ? doc["setup"].dump() : "";
   if (doc.contains("setup") && doc["setup"].is_object()) {
@@ -791,9 +840,13 @@ void App::drawTopBar() {
       Texture t = images.svg(svg, 96, 96);
       p.icon(t, fr.x + fr.w / 2 - 12, fr.y + fr.h / 2 - 12, 24, 24, theme::brand);
     } else {
+      // Center the icon+label group within the face.
       Texture t = images.svg(svg, 96, 96);
-      p.icon(t, fr.x + 10, fr.y, 24, 24, theme::brand);
-      p.text(label, fr.x + 40, fr.y, 20, false, theme::brand, 24, Align::Left, fr.w - 50, true);
+      float labelSize = p.fitSize(label, 20, false, fr.w - 50);
+      float tw = p.measure(label, labelSize, false);
+      float ix = fr.x + std::max(2.0f, (fr.w - (24 + 6 + tw)) * 0.5f);
+      p.icon(t, ix, fr.y, 24, 24, theme::brand);
+      p.text(label, ix + 30, fr.y, labelSize, false, theme::brand, 24, Align::Left, fr.w - (ix - fr.x) - 34);
     }
     drawPressOverlay(*this, r, 5);
   };
@@ -804,7 +857,7 @@ void App::drawTopBar() {
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
     p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
-    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Left, fr.w - 12, true);
+    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Center, fr.w - 12, true);
     drawPressOverlay(*this, sb, 5);
     if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
   } else if (canGoBack()) {
@@ -845,8 +898,11 @@ void App::drawBottomBar() {
     Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
     p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
     Texture t = images.svg(svg, 96, 96);
-    p.icon(t, fr.x + 10, fr.y, 24, 24, theme::brand);
-    p.text(label, fr.x + 40, fr.y, 20, false, theme::brand, 24, Align::Left, fr.w - 50, true);
+    float labelSize = p.fitSize(label, 20, false, fr.w - 50);
+    float tw = p.measure(label, labelSize, false);
+    float ix = fr.x + std::max(2.0f, (fr.w - (24 + 6 + tw)) * 0.5f);
+    p.icon(t, ix, fr.y, 24, 24, theme::brand);
+    p.text(label, ix + 30, fr.y, labelSize, false, theme::brand, 24, Align::Left, fr.w - (ix - fr.x) - 34);
     drawPressOverlay(*this, r, 5);
   };
   if (screen == Screen::Home || screen == Screen::Settings) {

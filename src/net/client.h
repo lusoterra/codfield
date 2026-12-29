@@ -21,6 +21,10 @@ class ApiClient {
 
   // Validates the stored identity, creating a local account / signing in anonymously to Firebase if needed.
   void ensureAuth(std::function<void(bool ok, const std::string& error)> cb);
+  // Re-validates (and if rejected, replaces) the identity - used to recover
+  // automatically after a server restart invalidates the session. Coalesced:
+  // concurrent callers share one re-authentication.
+  void reauthenticate(std::function<void(bool ok)> done);
   void getDoc(const std::string& path, JsonCallback cb);
   void callFunction(const std::string& action, const ojson& payload, JsonCallback cb);
   int watchDoc(const std::string& path, std::function<void(const ojson&)> onData, std::function<void(long)> onStatus = nullptr);
@@ -70,6 +74,8 @@ class ApiClient {
   // Bumped on every server switch; async completions captured against an old
   // generation must not touch identity/url_ or fire success continuations.
   uint64_t generation_ = 0;
+  bool reauthInFlight_ = false;
+  std::vector<std::function<void(bool)>> reauthWaiters_;
   std::vector<AuthWaiter> authWaiters_;
   std::vector<PollWatch> polls_;
   int nextWatchId_ = 1;

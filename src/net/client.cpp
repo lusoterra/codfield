@@ -38,7 +38,38 @@ void ApiClient::setServer(ServerEntry server) {
     if (!w.cb) continue;
     try { w.cb(false, "superseded by server switch"); } catch (...) {}
   }
+  reauthInFlight_ = false;
+  auto rwaiters = std::move(reauthWaiters_);
+  reauthWaiters_.clear();
+  for (auto& w : rwaiters) {
+    if (!w) continue;
+    try { w(false); } catch (...) {}
+  }
   polls_.clear();
+}
+
+void ApiClient::reauthenticate(std::function<void(bool)> done) {
+  if (server_.official) {
+    ensureOfficialToken([done](bool ok, const std::string&) { if (done) done(ok); });
+    return;
+  }
+  if (reauthInFlight_) {
+    reauthWaiters_.push_back(std::move(done));
+    return;
+  }
+  reauthInFlight_ = true;
+  uint64_t gen = generation_;
+  ensureAuth([this, gen, done](bool ok, const std::string&) {
+    if (gen != generation_) { if (done) done(false); return; }
+    reauthInFlight_ = false;
+    auto waiters = std::move(reauthWaiters_);
+    reauthWaiters_.clear();
+    if (done) { try { done(ok); } catch (...) {} }
+    for (auto& w : waiters) {
+      if (!w) continue;
+      try { w(ok); } catch (...) {}
+    }
+  });
 }
 
 std::vector<std::string> ApiClient::authHeaders() const {
@@ -335,19 +366,37 @@ void ApiClient::getDoc(const std::string& path, JsonCallback cb) {
     return;
   }
   uint64_t gen = generation_;
-  net_->request("GET", url_ + "/api/doc?path=" + urlEncode(path), "", authHeaders(), [this, gen, cb](HttpResult res) {
-    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
-    if (!res.ok()) {
-      cb(false, ojson(), res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error);
-      return;
-    }
-    try {
-      ojson j = res.body.empty() ? ojson() : ojson::parse(res.body);
-      cb(true, j, "");
-    } catch (const std::exception& e) {
-      cb(false, ojson(), std::string("bad JSON: ") + e.what());
-    }
-  });
+  auto attempt = std::make_shared<std::function<void(bool)>>();
+  // finish() breaks the attempt self-cycle before invoking the callback.
+  auto finish = [attempt, cb](bool ok, const ojson& j, const std::string& e) {
+    *attempt = nullptr;
+    if (cb) cb(ok, j, e);
+  };
+  *attempt = [this, gen, path, cb, finish, attempt](bool retried) {
+    net_->request("GET", url_ + "/api/doc?path=" + urlEncode(path), "", authHeaders(), [this, gen, path, cb, finish, retried, attempt](HttpResult res) {
+      if (gen != generation_) { finish(false, ojson(), "superseded by server switch"); return; }
+      if ((res.status == 401 || res.status == 403) && !retried) {
+        // Session died (e.g. server restarted): re-authenticate and retry once.
+        reauthenticate([this, gen, finish, attempt](bool ok) {
+          if (gen != generation_) { finish(false, ojson(), "superseded by server switch"); return; }
+          if (!ok) { finish(false, ojson(), "HTTP 403"); return; }
+          (*attempt)(true);
+        });
+        return;
+      }
+      if (!res.ok()) {
+        finish(false, ojson(), res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error);
+        return;
+      }
+      try {
+        ojson j = res.body.empty() ? ojson() : ojson::parse(res.body);
+        finish(true, j, "");
+      } catch (const std::exception& e) {
+        finish(false, ojson(), std::string("bad JSON: ") + e.what());
+      }
+    });
+  };
+  (*attempt)(false);
 }
 
 void ApiClient::callFunction(const std::string& action, const ojson& payload, JsonCallback cb) {
@@ -356,24 +405,41 @@ void ApiClient::callFunction(const std::string& action, const ojson& payload, Js
     officialRequest("POST", std::string(kFbFunctions) + "/" + urlEncode(action), body, {"Content-Type: application/json"}, cb, true);
     return;
   }
-  auto headers = authHeaders();
-  headers.push_back("Content-Type: application/json");
   uint64_t gen = generation_;
-  net_->request("POST", url_ + "/api/functions/" + action, payload.dump(), headers, [this, gen, cb](HttpResult res) {
-    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
-    if (!res.ok()) {
-      std::string msg = res.error.empty() ? res.body : res.error;
-      if (msg.empty()) msg = "HTTP " + std::to_string(res.status);
-      cb(false, ojson(), msg);
-      return;
-    }
-    try {
-      ojson j = res.body.empty() ? ojson() : ojson::parse(res.body);
-      cb(true, j, "");
-    } catch (const std::exception& e) {
-      cb(false, ojson(), std::string("bad JSON: ") + e.what());
-    }
-  });
+  std::string body = payload.dump();
+  auto attempt = std::make_shared<std::function<void(bool)>>();
+  auto finish = [attempt, cb](bool ok, const ojson& j, const std::string& e) {
+    *attempt = nullptr;
+    if (cb) cb(ok, j, e);
+  };
+  *attempt = [this, gen, action, body, cb, finish, attempt](bool retried) {
+    auto headers = authHeaders();
+    headers.push_back("Content-Type: application/json");
+    net_->request("POST", url_ + "/api/functions/" + action, body, headers, [this, gen, action, cb, finish, retried, attempt](HttpResult res) {
+      if (gen != generation_) { finish(false, ojson(), "superseded by server switch"); return; }
+      if ((res.status == 401 || res.status == 403) && !retried) {
+        reauthenticate([this, gen, finish, attempt](bool ok) {
+          if (gen != generation_) { finish(false, ojson(), "superseded by server switch"); return; }
+          if (!ok) { finish(false, ojson(), "HTTP 403"); return; }
+          (*attempt)(true);
+        });
+        return;
+      }
+      if (!res.ok()) {
+        std::string msg = res.error.empty() ? res.body : res.error;
+        if (msg.empty()) msg = "HTTP " + std::to_string(res.status);
+        finish(false, ojson(), msg);
+        return;
+      }
+      try {
+        ojson j = res.body.empty() ? ojson() : ojson::parse(res.body);
+        finish(true, j, "");
+      } catch (const std::exception& e) {
+        finish(false, ojson(), std::string("bad JSON: ") + e.what());
+      }
+    });
+  };
+  (*attempt)(false);
 }
 
 int ApiClient::watchDoc(const std::string& path, std::function<void(const ojson&)> onData, std::function<void(long)> onStatus) {

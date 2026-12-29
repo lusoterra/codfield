@@ -13,8 +13,8 @@ void drawHome(App& app) {
 
   // Text form at (300, 330), width 480, height 190.
   const float formX = 300, formY = BY + 300;
-  // Caption "Prophet Name" above the field.
-  p.text(app.data.text("home", "userName"), formX + 50, formY, 25, true, theme::brand, 30, Align::Left, 360, true);
+  // Caption "Prophet Name" above the field, with the web client's pale halo.
+  p.text(app.data.text("home", "userName"), formX + 50, formY, 25, true, theme::brand, 30, Align::Left, 360, true, false, theme::yellowWhisper);
   // Input field.
   Rect field{formX + 50, formY + 30, 360, 34};
   textField(app, "home.name", field, app.nameInput, 18, 25, theme::input, theme::olive);
@@ -24,10 +24,11 @@ void drawHome(App& app) {
       app.submitName(app.nameInput);
     };
   }
-  // Submit button.
+  // Submit button: framed inner border and outlined label, like the web client.
   Rect submit{formX, formY + 90, 480, 90};
-  p.rect(submit.x, submit.y, submit.w, submit.h, theme::brand, 20, 2, theme::brand);
-  p.text(app.data.text("home", "setUserName"), submit.x + 10, submit.y, 60, true, theme::mint, 90, Align::Center, submit.w - 20, true);
+  p.rect(submit.x, submit.y, submit.w, submit.h, theme::brand, 20);
+  p.rect(submit.x + 4, submit.y + 4, submit.w - 8, submit.h - 8, Color(0, 0, 0, 0), 16, 2, theme::mint);
+  p.text(app.data.text("home", "setUserName"), submit.x + 10, submit.y, 60, true, theme::mint, 90, Align::Center, submit.w - 20, true, false, theme::ink, 1.5f);
   drawPressOverlay(app, submit, 20);
   if (app.clicked(submit)) {
     app.play("click");

@@ -129,6 +129,9 @@ class App {
   std::string roomId;
   bool roomMember = false;
   bool joiningRoom = false;
+  bool recoveringRoom = false; // re-auth + watch recreation after a server restart
+  int roomRecoverAttempts = 0;
+  bool recoveringUserCount = false;
   RoomState roomState;
   bool roomHasGame = false;
   std::unique_ptr<Battle> battle;
@@ -188,6 +191,8 @@ class App {
   // Network callbacks.
   void onAuth(bool ok, const std::string& error);
   void onUserCount(const ojson& doc);
+  void onUserCountStatus(long status);
+  void startUserCountWatch();
   void onRoomSnapshot(const ojson& doc);
   void onRoomWatchStatus(long status);
 
