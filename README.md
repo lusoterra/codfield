@@ -1,13 +1,52 @@
-# God Field native client
+# God Field native client (fan project)
 
-A from-scratch C++ reimplementation of the God Field browser client. It talks to a custom
-Dogfield-compatible server over its HTTP/SSE API and draws the game with a custom Vulkan
-renderer (SDL3 + FreeType/HarfBuzz/fontconfig + libwebp + librsvg).
+A from-scratch native C++ client for God Field. It connects to custom
+Dogfield-compatible servers and, for Training against bots only, to the
+official [godfield.net](https://godfield.net) server. It draws the game with a
+custom Vulkan renderer on SDL3 and reproduces the browser client's 1080x720
+letterboxed desktop layout.
 
-Linux only for now. The desktop browser layout is used: the 1080x720 game frame is
-letterboxed and centered on the page-green background, exactly like the website.
+> **Fan project notice:** this is an unofficial fan project. It is not
+> affiliated with, associated with, sponsored or endorsed by the creators or
+> rights holders of God Field (Guuji and Ami), the official app, or
+> godfield.net. "God Field" and all game artwork, sounds, texts and
+> translations belong to their respective authors. See [LICENSE](LICENSE).
 
-## Build
+Linux is the only supported platform for now. The desktop browser layout is
+used on purpose: the game frame is centered and scaled down when needed rather
+than filling the window.
+
+## Features
+
+- **Custom Dogfield servers:** anonymous bearer accounts, `/api/functions`
+  actions, `/api/doc` reads and `/api/watch` SSE subscriptions with `reopen`
+  handling. Server selector with add/remove, per-server saved identities.
+- **Official server:** anonymous Firebase sign-in with token refresh, Cloud
+  Function calls and Firestore document polling. Only Training against bots is
+  used on the official server.
+- **Data-only mods:** `/mods.json` is read for added cards, categories,
+  elements, curses, guardians, modes, abilities, rules, patches, hidden cards
+  and localizations; room `setup` documents are applied and switch card data,
+  rules and texts per room. Client-code mods (`client.tsx`) are not run.
+- **Screens:** Home, mode menu, Training room (trainee count and Apocalypse
+  pickers), Settings (language, interface mods, volume, servers), the
+  Bible/reference overlay, and the server dialog.
+- **Battles:** event playback with the original timing and sounds, card
+  selection and combinations, targeting, commands, miracles, exchange
+  controls, offer prompts, curse/disease/guardian/stat/damage effects, victory
+  and draw screens, and Finish Battle/reset, against server bots.
+- **Bible:** elements and curses explanations, item catalogs grouped like the
+  original, hover card previews, gift/appearance rates and notes.
+- **Localization:** all 10 languages bundled from the original game assets
+  (English, Spanish, French, Japanese, Korean, Portuguese, Russian, Turkish,
+  Simplified and Traditional Chinese).
+- **XDG config:** settings live in `$XDG_CONFIG_HOME/godfield-native/` and
+  accounts in `$XDG_DATA_HOME/godfield-native/identities.json`. No server URL
+  or IP is compiled into the client.
+- **Assets:** images, audio, translations and fonts are copied from Dogfield
+  into `assets/` for compatibility (see the license note on assets).
+
+## Build (Linux)
 
 Arch packages:
 
@@ -18,15 +57,14 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 ninja -C build
 ```
 
-Then run `./build/godfield`. Assets are read from `assets/` next to the source tree
-(or `--assets DIR`, or `$GODFIELD_ASSETS`).
+Start the client with `./build/godfield`. Assets are found next to the source
+tree in `assets/`; pass `--assets DIR` or set `$GODFIELD_ASSETS` to override.
 
-## Servers
+## Run and configure
 
-The official godfield.net server is built in and works for Training against bots (anonymous
-Firebase sign-in, Firestore document polling and Cloud Function calls). Only Training is used
-there on purpose; other modes are not wired up yet. Add custom Dogfield servers in the Server
-dialog on the Home/Settings screen, or edit the XDG config file:
+Select a server with the **Server** button on the Home screen (also reachable
+from Settings > Servers). The official server is built in. Add custom servers
+with the name/URL form or edit the XDG config file:
 
 `$XDG_CONFIG_HOME/godfield-native/config.json` (usually
 `~/.config/godfield-native/config.json`):
@@ -38,46 +76,56 @@ dialog on the Home/Settings screen, or edit the XDG config file:
   ],
   "selectedServer": "my-server",
   "userName": "Prophet",
+  "language": "en",
   "volume": 50
 }
 ```
 
-Accounts are created anonymously through `POST /api/auth`; the bearer token is kept per
-server in `$XDG_DATA_HOME/godfield-native/identities.json` (mode 0600). Nothing about a
-private server is compiled into the binary.
+A minimal example is in [docs/config.example.json](docs/config.example.json).
+Anonymous account tokens are stored per server in
+`$XDG_DATA_HOME/godfield-native/identities.json` with mode 0600.
 
-Command line: `--server URL` forces a server for this run (`official` or a URL), `--name NAME`,
-`--lang CODE`, `--auto-enter`, `--start-training` (connect, create a training room and start a
-battle against bots), `--training-players N`, `--autoplay` (plays training turns automatically,
-useful for tests), `--screenshot FILE --frames N` for capture tests.
+Command line options:
 
-## What works
+| Option | Purpose |
+| --- | --- |
+| `--server URL` | Force a server for this run (`official` or a URL) |
+| `--name NAME` | Set the player name for this run |
+| `--lang CODE` | Force a language (`en`, `ja`, `zh-hans`, ...) |
+| `--auto-enter` | Submit the configured name on startup and open the menu |
+| `--start-training` | Create a Training room and start a battle against bots |
+| `--training-players N` | Number of trainees for `--start-training` (2 to 9) |
+| `--autoplay` | Automatically play Training turns (useful for tests) |
+| `--assets DIR` | Use another asset directory |
+| `--screenshot FILE --frames N` | Render N frames and save the last one as PNG |
 
-- Local custom server: anonymous auth, `/mods.json` (data-only mods: added cards, modes,
-  rules, locales), user counts, rooms and SSE watches with `reopen` handling.
-- Official server: anonymous Firebase auth with refresh tokens, Cloud Function actions and
-  Firestore polling; Training against bots only.
-- Home, mode menu, training room (trainee count and Apocalypse pickers), settings,
-  language selection, server list, volume control, interface-mod toggles.
-- Training battles against server bots: dealing, event playback with the original timing,
-  card selection and combinations, targeting, commands, miracles, exchanges, offer
-  prompts, damage/stat/curse/guardian effects with sounds, defeat/victory and reset.
-- Bible / reference overlay: elements and curses explanations, item catalogs grouped like
-  the original with hover previews, gift/appearance rates and notes.
-- Home, mode menu, training room, settings, language picker, server selector, Bible,
-  volume control, interface-mod toggles and all 10 bundled game languages.
-- Data-only mods: cards, card patches, hidden cards, added modes, rules, texts and colors
-  from `/mods.json` and the room `setup`; client-code mods (`client.tsx`) are not run.
-
-## Not yet
+## Not yet implemented
 
 - Official server modes other than Training.
-- Private rooms, lobbies, duel matchmaking, chat, records.
-- Some rarer animations/effects (darkness/fog clip transitions, exact CSS easing) and
-  roster curse/guardian tooltips.
+- Private rooms/lobbies, duel matchmaking, chat, records.
 - Touch/phone layouts.
+- Some rare animations/effects (darkness/fog clip transitions, exact CSS
+  easing) and roster curse/guardian tooltips.
 
-## Assets
+## References and credits
 
-Art, audio and translations under `assets/` were copied from the Dogfield project for
-compatibility testing; they belong to their original authors.
+This client follows the work of the God Field fan community:
+
+- [Dogfield](https://github.com/God-Field/Dogfield): custom server, browser
+  client, game rules, protocol, UI reference and the source of the public game
+  assets copied into `assets/`.
+- [God Field 3DS](https://github.com/God-Field/Dogfield-3ds): native 3DS fan
+  client for godfield.net and Dogfield servers.
+- [God Field PS Vita](https://github.com/God-Field/Dogfield-vita): native Vita
+  fan client, used as the reference for official-server support.
+- [Dogfield-mods](https://github.com/God-Field/Dogfield-mods): community
+  data-only mods compatible with the mod format supported here.
+
+Details are in [docs/REFERENCES.md](docs/REFERENCES.md).
+
+## License
+
+Original source code is MIT-licensed. The fan-project disclaimer, the
+exclusion of game assets from the code license, and third-party component
+notes are in [LICENSE](LICENSE). The files under `assets/` belong to their
+original authors and are included only for compatibility use.
