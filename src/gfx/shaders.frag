@@ -21,12 +21,15 @@ void main() {
     outColor = texture(tex, uv) * color;
   } else if (params.x < 1.5) {
     float d = sdRoundBox(local, halfSize, params.y);
+    // Pixel coverage: a one-physical-pixel wide transition centred on the edge. An edge
+    // that lies on a pixel boundary gets full coverage inside and none outside, so flat
+    // edges and pixel-aligned text stay crisp, while fractional edges get exact AA.
     float aa = max(fwidth(d), 0.0001);
-    float outer = 1.0 - smoothstep(-aa, aa, d);
+    float outer = clamp(0.5 - d / aa, 0.0, 1.0);
     vec3 rgb = color.rgb;
     float alpha = color.a * outer;
     if (params.z > 0.0) {
-      float inner = 1.0 - smoothstep(-aa, aa, d + params.z);
+      float inner = clamp(0.5 - (d + params.z) / aa, 0.0, 1.0);
       float t = clamp(inner / max(outer, 0.0001), 0.0, 1.0);
       rgb = mix(color2.rgb, color.rgb, t);
       alpha = mix(color2.a, color.a, t) * outer;

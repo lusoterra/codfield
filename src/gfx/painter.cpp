@@ -173,8 +173,11 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
   if (align == Align::Center) startX = x + (boxW - width) * 0.5f;
   else if (align == Align::Right) startX = x + boxW - width;
 
-  float pxOrigin = originX_ + startX * scale_;
-  float pyBaseline = originY_ + baseline * scale_;
+  // Glyphs are rasterized at physical pixel size, so place them on whole physical
+  // pixels. Exact 1:1 sampling of the glyph atlas keeps text sharp on every DPI;
+  // subpixel offsets would resample the bitmap and make it look blurry.
+  float pxOrigin = std::round(originX_ + startX * scale_);
+  float pyBaseline = std::round(originY_ + baseline * scale_);
   for (auto& g : glyphs) {
     Vertex v[6];
     auto set = [&](Vertex& a, float px, float py, float u, float vv) {
@@ -182,7 +185,8 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
       a.x = px; a.y = py; a.u = u; a.v = vv;
       a.r = color.r; a.g = color.g; a.b = color.b; a.a = color.a;
     };
-    float x0 = pxOrigin + g.x, y0 = pyBaseline + g.y;
+    float x0 = std::round(pxOrigin + g.x);
+    float y0 = std::round(pyBaseline + g.y);
     float x1 = x0 + g.w, y1 = y0 + g.h;
     set(v[0], x0, y0, g.u0, g.v0);
     set(v[1], x1, y0, g.u1, g.v0);
