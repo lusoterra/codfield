@@ -234,31 +234,41 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
 }
 
 float Painter::text(std::string_view s, float x, float y, float size, bool bold, Color color, float lh,
-                    Align align, float boxW, bool fit, bool wrap) {
+                    Align align, float boxW, bool fit, bool wrap, Color outline, float outlineWidth) {
   if (s.empty()) return 0;
   if (lh <= 0) lh = size * 1.2f;
   if (fit && boxW > 0) size = fitSize(s, size, bold, boxW);
-  float curY = y;
-  if (wrap && boxW > 0) {
-    std::vector<std::string> lines;
-    wrapLines(s, size, bold, boxW, lines);
-    for (auto& line : lines) {
-      drawLine(line, x, curY, size, bold, color, lh, align, boxW);
-      curY += lh;
+  auto drawPass = [&](Color passColor, float dx, float dy) {
+    float curY = y + dy;
+    if (wrap && boxW > 0) {
+      std::vector<std::string> lines;
+      wrapLines(s, size, bold, boxW, lines);
+      for (auto& line : lines) {
+        drawLine(line, x + dx, curY, size, bold, passColor, lh, align, boxW);
+        curY += lh;
+      }
+    } else {
+      // No-wrap path iterates string_view segments without copying each line.
+      size_t pos = 0;
+      while (true) {
+        size_t nl = s.find('\n', pos);
+        std::string_view line = (nl == std::string_view::npos) ? s.substr(pos) : s.substr(pos, nl - pos);
+        drawLine(line, x + dx, curY, size, bold, passColor, lh, align, boxW);
+        curY += lh;
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+      }
     }
-  } else {
-    // No-wrap path iterates string_view segments without copying each line.
-    size_t pos = 0;
-    while (true) {
-      size_t nl = s.find('\n', pos);
-      std::string_view line = (nl == std::string_view::npos) ? s.substr(pos) : s.substr(pos, nl - pos);
-      drawLine(line, x, curY, size, bold, color, lh, align, boxW);
-      curY += lh;
-      if (nl == std::string_view::npos) break;
-      pos = nl + 1;
-    }
+    return curY - y - dy;
+  };
+  if (outline.a > 0 && outlineWidth > 0) {
+    // Eight-pass halo, matching the web client's text-shadow outlines
+    // (e.g. red damage numbers get a light neutral outline).
+    float w = outlineWidth;
+    const float offs[8][2] = {{-w, -w}, {-w, 0}, {-w, w}, {0, -w}, {0, w}, {w, -w}, {w, 0}, {w, w}};
+    for (auto& o : offs) drawPass(outline, o[0], o[1]);
   }
-  return curY - y;
+  return drawPass(color, 0, 0);
 }
 
 } // namespace gf

@@ -287,7 +287,9 @@ class Battle {
   void wakeCard(int side, const ItemSlot& slot);
   void addHandEmpty();
   void pushHandCard(const ItemSlot& slot);
-  void arrangeHand(bool keepOrder = false);
+  // animate=false places cards instantly (used at turn boundaries so the
+  // hand does not reshuffle/slide right before your turn or after submit).
+  void arrangeHand(bool keepOrder = false, bool animate = true);
   void settleChosen(int commandCardId);
   void settleOwnCard(int slotId, int commandCardId);
   const ItemDef& slotModel(const ItemSlot& slot) const;

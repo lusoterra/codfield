@@ -347,8 +347,10 @@ static void drawBoard(App& app, Battle& b, PreviewState& preview) {
   std::sort(refs.begin(), refs.end(), [](const CardRef& a, const CardRef& b2) { return a.card->key < b2.card->key; });
   for (auto& ref : refs) {
     BoardCardState& c = *ref.card;
-    float x = 20 + ref.side * HALF + cardOffset(ref.count, ref.index);
-    float y = BY + 60;
+    // Attack/defense cards stack vertically (the offset is the Y translate
+    // in the web client's board.css), not sideways.
+    float x = 20 + ref.side * HALF;
+    float y = BY + 60 + cardOffset(ref.count, ref.index);
     if (c.cover) {
       p.rect(x, y, 300, 90, theme::violet.withAlpha(0.65f), 5);
     } else if (c.hasFace && c.modelId > 0) {
@@ -422,7 +424,7 @@ static void drawCurseCard(App& app, const std::string& curse, float x, float y) 
   p.rect(x, y, 280, 150, bg, 25);
   Texture img = app.images.asset("/images/curses/medium/" + curse + ".webp");
   p.image(img, x + 110, y + 20, 60, 32);
-  p.text(app.data.text("curseNames", curse), x + 10, y + 60, 60, true, theme::text, 80, Align::Center, 260, true);
+  p.text(app.data.text("curseNames", curse), x + 10, y + 60, 60, true, theme::text, 80, Align::Center, 260, true, false, theme::neutral);
 }
 
 static void drawEffects(App& app, Battle& b) {
@@ -471,8 +473,8 @@ static void drawEffects(App& app, Battle& b) {
       Color bg = e.dark ? theme::elementColor(app.data, "darkness") : theme::text;
       p.pushClip(x, y, 280, 150);
       p.rect(x, y + off, 280, 150, bg, 25);
-      p.text(std::to_string(e.amount), x + 5, y + off + 2, 100, true, theme::redDark, 120, Align::Center, 270, true);
-      p.text(app.data.text("effects", "damage"), x + 20, y + off + 100, 32, true, theme::redDark, 50, Align::Right, 240, true);
+      p.text(std::to_string(e.amount), x + 5, y + off + 2, 100, true, theme::redDark, 120, Align::Center, 270, true, false, theme::neutral);
+      p.text(app.data.text("effects", "damage"), x + 20, y + off + 100, 32, true, theme::redDark, 50, Align::Right, 240, true, false, theme::neutral);
       p.popClip();
     } else if (kind == "stat") {
       int side = e.side;
@@ -592,20 +594,20 @@ static void drawEffects(App& app, Battle& b) {
       p.rect(x + 10, BY + top + 10, 260, 130, Color(0, 0, 0, 0), 15, 10, theme::peach);
       p.rect(x + 30, BY + top + 30, 220, 90, Color(0, 0, 0, 0), 10, 10, theme::peach);
       p.rect(x + 50, BY + top + 50, 180, 50, Color(0, 0, 0, 0), 5, 10, theme::peach);
-      p.text(app.data.text("effects", "confusion"), x + 10, BY + top + 25, 80, true, theme::text, 150, Align::Center, 260, true);
+      p.text(app.data.text("effects", "confusion"), x + 10, BY + top + 25, 80, true, theme::text, 150, Align::Center, 260, true, false, theme::peach);
     } else if (kind == "redraw") {
       float x = 30 + e.side * HALF, y = BY + 105;
       float kk = easeIn(clamp01((float)(elapsedMs(app, e) / 1000.0)));
       float h = 200 * kk;
       p.rect(x, y + (200 - h) / 2, 280, h, theme::peach, 25, 10, theme::orange);
-      if (kk > 0.5f) p.text(app.data.text("effects", "redraw"), x + 10, y, 60, true, theme::cream, 200, Align::Center, 260, true);
+      if (kk > 0.5f) p.text(app.data.text("effects", "redraw"), x + 10, y, 60, true, theme::cream, 200, Align::Center, 260, true, false, theme::orange);
     } else if (kind == "death") {
       float x = 20 + e.side * HALF, y = BY + 55;
       p.pushClip(x, y, 300, 300);
       float kk = easeIn(clamp01((float)(elapsedMs(app, e) / 3000.0)));
       float top = 100 - 300 * kk;
       p.rect(x, y + top, 300, 200, theme::redBright, 25);
-      p.text(app.data.text("effects", "die"), x + 10, y + top, 100, true, theme::roseWhisper, 200, Align::Center, 280, true);
+      p.text(app.data.text("effects", "die"), x + 10, y + top, 100, true, theme::roseWhisper, 200, Align::Center, 280, true, false, theme::text);
       p.popClip();
     } else if (kind == "purchase") {
       float x = 20 + e.side * HALF, y = BY + 60 + (e.isBought ? 0 : 200);

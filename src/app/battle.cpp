@@ -256,7 +256,7 @@ void Battle::pushHandCard(const ItemSlot& slot) {
   hand.push_back(c);
 }
 
-void Battle::arrangeHand(bool keepOrder) {
+void Battle::arrangeHand(bool keepOrder, bool animate) {
   int n = (int)hand.size();
   std::vector<int> order(n);
   std::iota(order.begin(), order.end(), 0);
@@ -277,6 +277,10 @@ void Battle::arrangeHand(bool keepOrder) {
   double t = now();
   for (int i = 0; i < n; i++) {
     hand[i].place = i;
+    if (!animate) {
+      hand[i].animFromCell = -1;
+      continue;
+    }
     int newCell = hand[i].used ? std::max(0, 18 - (n - i)) : i;
     int from = oldCell[order[i]];
     if (from != newCell) {
@@ -773,14 +777,45 @@ void Battle::reconcileFromGame(const GameState& game) {
     for (auto& slot : p.items) if (slot.used && slot.modelId > 0) miracles.push_back(slot.modelId);
     std::sort(miracles.begin(), miracles.end());
     if (f->isSelf) {
-      // Sync the hand with the snapshot's items if they differ.
-      std::string want, have;
-      for (auto& slot : p.items) want += std::to_string(slot.id) + ":" + std::to_string(slot.modelId) + ":" + std::to_string(slot.fakeModelId) + ":" + (slot.used ? "1" : "0") + ",";
-      for (auto& c : hand) have += std::to_string(c.id) + ":" + std::to_string(c.modelId) + ":" + std::to_string(c.fakeModelId) + ":" + (c.used ? "1" : "0") + ",";
-      if (want != have) {
-        hand.clear();
-        for (auto& slot : p.items) pushHandCard(slot);
-        arrangeHand(true);
+      // Sync the hand with the snapshot in place, reusing existing card
+      // objects matched by slot id. Rebuilding every card from scratch (new
+      // keys, fresh entry state) made the whole hand reshuffle and slide at
+      // the end of every snapshot, right before the next turn starts.
+      std::vector<HandCardState> synced;
+      synced.reserve(p.items.size());
+      std::vector<char> taken(hand.size(), 0);
+      bool differs = hand.size() != p.items.size();
+      for (auto& slot : p.items) {
+        HandCardState* old = nullptr;
+        for (size_t i = 0; i < hand.size(); i++) {
+          if (!taken[i] && slot.id != 0 && hand[i].id == slot.id) { old = &hand[i]; taken[i] = 1; break; }
+        }
+        if (!old && slot.id == 0) {
+          for (size_t i = 0; i < hand.size(); i++) {
+            if (!taken[i] && hand[i].id == 0) { old = &hand[i]; taken[i] = 1; break; }
+          }
+        }
+        HandCardState c = old ? *old : HandCardState{};
+        if (!old) {
+          differs = true;
+          c.key = ++cardKeySeq;
+          c.enteredAt = now();
+          c.place = (int)synced.size();
+        }
+        if (!old || c.id != slot.id || c.modelId != (slot.modelId > 0 ? slot.modelId : 0) ||
+            c.fakeModelId != slot.fakeModelId || c.used != slot.used)
+          differs = true;
+        c.id = slot.id;
+        c.modelId = slot.modelId > 0 ? slot.modelId : 0;
+        c.fakeModelId = slot.fakeModelId;
+        c.used = slot.used;
+        synced.push_back(c);
+      }
+      for (char t : taken) if (!t) differs = true;
+      if (differs) {
+        for (auto& c : synced) c.chosen = false;
+        hand = std::move(synced);
+        arrangeHand(true, false);
         chosenKeys.clear();
       }
     }
@@ -1133,7 +1168,7 @@ void Battle::submit() {
   // Settle the played cards out of the hand locally (miracles stay used);
   // the snapshot events then show the outcome on top of the settled hand.
   settleChosen(itemIds.empty() ? 0 : itemIds[0]);
-  if (!itemIds.empty()) arrangeHand();
+  if (!itemIds.empty()) arrangeHand(false, false); // settle instantly at turn end; no reshuffle slide
   if (defending) {
     clearSide(1 - board.attackSide);
   } else {

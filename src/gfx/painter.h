@@ -29,7 +29,8 @@ class Painter {
   // y is the top of the line box. lh is line height in design px (0 = normal).
   // Returns the total height consumed.
   float text(std::string_view s, float x, float y, float size, bool bold, Color color, float lh = 0,
-             Align align = Align::Left, float boxW = 0, bool fit = false, bool wrap = false);
+             Align align = Align::Left, float boxW = 0, bool fit = false, bool wrap = false,
+             Color outline = Color(0, 0, 0, 0), float outlineWidth = 1.0f);
   float measure(std::string_view s, float size, bool bold);
   float fitSize(std::string_view s, float size, bool bold, float boxW);
 
