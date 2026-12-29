@@ -345,9 +345,12 @@ void drawBible(App& app) {
     if (section) iy += prevLarge ? 15 : 10;
     Rect r{ix, iy, iw, h};
     bool current = (int)i == app.biblePage;
-    p.rect(r.x, r.y, r.w, r.h, current ? theme::blueLight : theme::blue, 5);
+    Color idxBg = theme::darkMode ? (current ? Color::hex(0x2763a5) : Color::hex(0x28303e))
+                                  : (current ? theme::blueLight : theme::blue);
+    Color idxText = theme::darkMode ? (current ? Color::hex(0xffffff) : theme::text) : theme::lavender;
+    p.rect(r.x, r.y, r.w, r.h, idxBg, 5);
     p.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, Color(0, 0, 0, 0), 3, 1, theme::lavender);
-    p.text(pageLabel(app, key), r.x + 10, r.y, large ? 40 : 30, false, theme::lavender, h, Align::Center, r.w - 20, true);
+    p.text(pageLabel(app, key), r.x + 10, r.y, large ? 40 : 30, false, idxText, h, Align::Center, r.w - 20, true);
     drawPressOverlay(app, r, 5);
     if (app.clicked(r) && !current) {
       app.play("reference");

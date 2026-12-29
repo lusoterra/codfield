@@ -73,6 +73,7 @@ bool App::init(int argc, char** argv) {
   data.setConfig(&config);
   std::string lang = !opts.languageOverride.empty() ? opts.languageOverride : detectLanguage(config);
   if (!data.loadBase(assetsDir, lang, &err)) { fprintf(stderr, "data: %s\n", err.c_str()); return false; }
+  theme::applyDarkMode(data.isModOn("dark-mode"));
 
   network.init();
   network.drain(); // no-op; initializes queue thread-safety
@@ -278,6 +279,7 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
       data.setMods(ojson());
       modsLoaded = true;
     }
+    theme::applyDarkMode(data.isModOn("dark-mode"));
   });
   api.ensureAuth([this](bool ok, const std::string& error) { onAuth(ok, error); });
 }
@@ -380,6 +382,7 @@ void App::setLanguage(const std::string& lang) {
   } else {
     data.setMods(ojson());
   }
+  theme::applyDarkMode(data.isModOn("dark-mode"));
   // Refresh the name of the current mode setup.
   if (!roomId.empty()) data.enterSetup(roomMode, std::nullopt);
   closeDialog();
@@ -837,22 +840,22 @@ void App::drawDialogs() {
 // ---------------------------------------------------------------- bars
 
 void App::drawTopBar() {
-  p.rect(0, 0, 1080, 30, theme::brand);
+  p.rect(0, 0, 1080, 30, theme::bar);
   auto face = [&](const Rect& r, const char* svg, const std::string& label, bool backStyle) {
     // Bar button face: button rect has 3px top/bottom, 10px left/right padding.
     Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
-    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
     if (backStyle) {
       Texture t = images.svg(svg, 96, 96);
-      p.icon(t, fr.x + fr.w / 2 - 12, fr.y + fr.h / 2 - 12, 24, 24, theme::brand);
+      p.icon(t, fr.x + fr.w / 2 - 12, fr.y + fr.h / 2 - 12, 24, 24, theme::barText);
     } else {
       // Center the icon+label group within the face.
       Texture t = images.svg(svg, 96, 96);
       float labelSize = p.fitSize(label, 20, false, fr.w - 50);
       float tw = p.measure(label, labelSize, false);
       float ix = fr.x + std::max(2.0f, (fr.w - (24 + 6 + tw)) * 0.5f);
-      p.icon(t, ix, fr.y, 24, 24, theme::brand);
-      p.text(label, ix + 30, fr.y, labelSize, false, theme::brand, 24, Align::Left, fr.w - (ix - fr.x) - 34);
+      p.icon(t, ix, fr.y, 24, 24, theme::barText);
+      p.text(label, ix + 30, fr.y, labelSize, false, theme::barText, 24, Align::Left, fr.w - (ix - fr.x) - 34);
     }
     drawPressOverlay(*this, r, 5);
   };
@@ -862,8 +865,8 @@ void App::drawTopBar() {
     // Server selector button (not part of the original page, kept small).
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
-    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
-    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Center, fr.w - 12, true);
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
+    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::barText, 24, Align::Center, fr.w - 12, true);
     drawPressOverlay(*this, sb, 5);
     if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
   } else if (canGoBack()) {
@@ -898,17 +901,17 @@ void App::drawTopBar() {
 }
 
 void App::drawBottomBar() {
-  p.rect(0, 690, 1080, 30, theme::brand);
+  p.rect(0, 690, 1080, 30, theme::bar);
   if (!config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::mint, 30, Align::Center, 200, true);
   auto face = [&](const Rect& r, const char* svg, const std::string& label) {
     Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
-    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
     Texture t = images.svg(svg, 96, 96);
     float labelSize = p.fitSize(label, 20, false, fr.w - 50);
     float tw = p.measure(label, labelSize, false);
     float ix = fr.x + std::max(2.0f, (fr.w - (24 + 6 + tw)) * 0.5f);
-    p.icon(t, ix, fr.y, 24, 24, theme::brand);
-    p.text(label, ix + 30, fr.y, labelSize, false, theme::brand, 24, Align::Left, fr.w - (ix - fr.x) - 34);
+    p.icon(t, ix, fr.y, 24, 24, theme::barText);
+    p.text(label, ix + 30, fr.y, labelSize, false, theme::barText, 24, Align::Left, fr.w - (ix - fr.x) - 34);
     drawPressOverlay(*this, r, 5);
   };
   if (screen == Screen::Home || screen == Screen::Settings) {
@@ -983,7 +986,7 @@ void App::draw() {
   p.beginFrame();
   p.setTransform(frameScale, frameOriginX, frameOriginY);
   // The shell.
-  p.rect(0, 0, 1080, 720, theme::brand);
+  p.rect(0, 0, 1080, 720, theme::bar);
 
   // Body content clipped to the body region.
   p.pushClip(0, 30, 1080, 660);

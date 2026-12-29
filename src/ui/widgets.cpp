@@ -30,7 +30,10 @@ void drawBackdropImage(App& app, const std::string& imagePath) {
   float dx = (W - dw) * 0.5f;
   float dy = 30.0f + (H - dh) * 0.5f;
   app.p.pushClip(0, 30, W, H);
-  app.p.image(t, dx, dy, dw, dh);
+  // Dark mode: backdrop art is heavily dimmed/desaturated behind the UI,
+  // matching the mod's grayscale+contrast+low-opacity backdrop filter.
+  Color tint = theme::darkMode ? Color(0.42f, 0.46f, 0.54f, 0.30f) : Color(1, 1, 1, 1);
+  app.p.image(t, dx, dy, dw, dh, tint);
   app.p.popClip();
 }
 

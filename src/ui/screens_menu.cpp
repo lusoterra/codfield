@@ -5,8 +5,12 @@ namespace gf {
 
 static void drawModeCard(App& app, const ModeInfo* mode, int baseIndex, const Rect& r, int players) {
   auto& p = app.p;
-  const Color ground = baseIndex == 0 ? theme::lavender : baseIndex == 1 ? theme::brand : theme::roseWhisper;
-  const Color ink = baseIndex == 0 ? theme::brandBlue : baseIndex == 1 ? theme::mint : theme::pink;
+  // Dark mode: all cards share the surface ground with per-mode bright inks
+  // (the mod's .mode-card overrides).
+  const Color ground = theme::darkMode ? Color::hex(0x1a1f29)
+                                        : (baseIndex == 0 ? theme::lavender : baseIndex == 1 ? theme::brand : theme::roseWhisper);
+  const Color ink = theme::darkMode ? (baseIndex == 0 ? Color::hex(0x72b7f5) : baseIndex == 1 ? Color::hex(0x4fd1a1) : Color::hex(0xf58ab5))
+                                    : (baseIndex == 0 ? theme::brandBlue : baseIndex == 1 ? theme::mint : theme::pink);
   float frameInset = baseIndex == 1 ? 4.0f : 0.0f;
   float frameWidth = baseIndex == 1 ? 2.0f : 4.0f;
   float radius = 40.0f;

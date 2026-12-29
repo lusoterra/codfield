@@ -471,10 +471,17 @@ static void drawEffects(App& app, Battle& b) {
       float kk = easeOut(clamp01((float)(elapsedMs(app, e) / fall)));
       float off = -150.0f * (1 - kk);
       Color bg = e.dark ? theme::elementColor(app.data, "darkness") : theme::text;
+      Color dmgOutline = theme::neutral;
+      if (theme::darkMode) {
+        // The mod keeps the damage panel on the night background with a
+        // night-colored outline instead of the flipped light text color.
+        bg = Color::hex(0x0c0f14);
+        dmgOutline = Color::hex(0x0c0f14);
+      }
       p.pushClip(x, y, 280, 150);
       p.rect(x, y + off, 280, 150, bg, 25);
-      p.text(std::to_string(e.amount), x + 5, y + off + 2, 100, true, theme::redDark, 120, Align::Center, 270, true, false, theme::neutral);
-      p.text(app.data.text("effects", "damage"), x + 20, y + off + 100, 32, true, theme::redDark, 50, Align::Right, 240, true, false, theme::neutral);
+      p.text(std::to_string(e.amount), x + 5, y + off + 2, 100, true, theme::redDark, 120, Align::Center, 270, true, false, dmgOutline);
+      p.text(app.data.text("effects", "damage"), x + 20, y + off + 100, 32, true, theme::redDark, 50, Align::Right, 240, true, false, dmgOutline);
       p.popClip();
     } else if (kind == "stat") {
       int side = e.side;

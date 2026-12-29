@@ -80,6 +80,7 @@ void drawSettings(App& app) {
         app.config.hasPlayerMods = true;
         app.saveConfig();
         app.data.refreshPlayerChoice();
+        theme::applyDarkMode(app.data.isModOn("dark-mode")); // instant, no restart needed
       }
       y += 44;
       if (y > 650) break;
