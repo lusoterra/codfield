@@ -108,6 +108,10 @@ class App {
   bool bibleOpen = false;
   int biblePage = 0;
   float bibleScroll = 0;
+  bool privacyOpen = false;
+  bool creditsOpen = false;
+  float pageScroll = 0;
+  float pageScrollMax = 0;
   std::string bibleSearch;
   std::string bibleSearchLast;
   std::string modsSearch;
@@ -217,6 +221,8 @@ void drawTraining(App& app);
 void drawBattleScreen(App& app);
 void drawSettings(App& app);
 void drawBible(App& app);
+void drawPrivacyPage(App& app);
+void drawCreditsPage(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

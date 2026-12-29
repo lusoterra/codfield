@@ -37,8 +37,8 @@ void drawSettings(App& app) {
     drawPressOverlay(app, r, 5);
     if (app.clicked(r)) { app.play("click"); fn(); }
   };
-  action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.showToast("Credits are in the README.", 2.0); });
-  action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.showToast("https://godfield.net/privacy", 2.5); });
+  action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.creditsOpen = true; app.pageScroll = 0; });
+  action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.privacyOpen = true; app.pageScroll = 0; });
   y += 40 + 20;
   action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.openDialog(Dialog::DeleteAccount); });
   y += 40 + 20;
@@ -86,6 +86,90 @@ void drawSettings(App& app) {
       if (y > 650) break;
     }
   }
+}
+
+static float pageScrollUpdate(App& app, float contentBottom) {
+  float wheel = app.wheelDelta;
+  app.wheelDelta = 0;
+  app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - 630.0f));
+  app.pageScrollMax = contentBottom;
+  return app.pageScroll;
+}
+
+void drawPrivacyPage(App& app) {
+  auto& p = app.p;
+  p.rect(0, 30, 1080, 660, theme::cream);
+  float scroll = pageScrollUpdate(app, app.pageScrollMax);
+  float y = 30 + 24 - scroll;
+  auto heading = [&](const std::string& text) {
+    p.text(text, 60, y, 32, true, theme::leaf, 44);
+    y += 52;
+  };
+  heading(app.data.text("settings", "privacyPolicy"));
+  for (const char* key : {"app.privacy1", "app.privacy2", "app.privacy3"}) {
+    float h = p.text(app.data.nativeText(key), 60, y, 22, false, theme::text, 32, Align::Left, 960, false, true);
+    y += h + 26;
+  }
+  app.pageScrollMax = y - 30;
+}
+
+void drawCreditsPage(App& app) {
+  auto& p = app.p;
+  p.rect(0, 30, 1080, 660, theme::cream);
+  float scroll = pageScrollUpdate(app, app.pageScrollMax);
+  float y = 30 + 16 - scroll;
+  // Title box, like the web client's credits page.
+  Rect title{340, y, 400, 76};
+  p.rect(title.x, title.y, title.w, title.h, Color(0, 0, 0, 0), 14, 2, theme::leaf);
+  p.text(app.data.app("title"), title.x + 10, title.y, 34, true, theme::leaf, title.h, Align::Center, title.w - 20, true);
+  y += 100;
+  auto credit = [&](const std::string& label, const std::string& value, bool major, float space) {
+    float nameH = major ? 36 : 28, valH = major ? 48 : 34;
+    p.text(label, 20, y, major ? 27 : 21, false, theme::leaf, nameH, Align::Center, 1040);
+    p.text(value, 20, y + nameH, major ? 38 : 26, true, theme::leaf, valH, Align::Center, 1040, true);
+    y += nameH + valH + space;
+  };
+  credit(app.data.text("settings", "design"), app.data.text("settings", "designCredit"), true, 6);
+  {
+    Rect b{410, y, 260, 56};
+    p.rect(b.x, b.y, b.w, b.h, theme::leaf, 14);
+    p.text("X @guuji", b.x, b.y, 25, false, theme::cream, b.h, Align::Center, b.w);
+    drawPressOverlay(app, b, 14);
+    if (app.clicked(b)) SDL_OpenURL("https://x.com/guuji");
+    y += 86;
+  }
+  credit(app.data.text("settings", "art"), app.data.text("settings", "artCredit"), true, 24);
+  credit(app.data.text("settings", "soundMaterials"), app.data.text("settings", "soundMaterialsCredit"), false, 18);
+  for (const char* lang : {"pt", "zhHans", "fr", "zhHant", "ko", "ru", "es", "tr"}) {
+    std::string key = std::string(lang) + "Translation";
+    credit(app.data.text("settings", key), app.data.text("settings", key + "Credit"), false, 18);
+  }
+  credit(app.data.nativeText("settings.nativeClient"), "Lev", true, 24);
+  p.text(app.data.text("settings", "licenses"), 60, y, 28, true, theme::leaf, 40);
+  y += 48;
+  static const char* licenseLines[] = {
+      "SDL3 - zlib",
+      "Vulkan (headers & loader) - Apache-2.0",
+      "FreeType - FTL",
+      "HarfBuzz - MIT",
+      "Fontconfig - MIT",
+      "libcurl - MIT",
+      "libwebp - BSD-3-Clause",
+      "Cairo - LGPL-2.1-or-later / MPL-2.0",
+      "librsvg - LGPL-2.1-or-later",
+      "nlohmann-json - MIT",
+      "stb_image / stb_image_write - MIT or public domain",
+      "miniaudio - MIT or public domain",
+      "Roboto font - Apache-2.0 (bundled from Dogfield assets)",
+  };
+  for (const char* line : licenseLines) {
+    p.text(line, 60, y, 20, false, theme::text, 28);
+    y += 30;
+  }
+  y += 12;
+  float noteH = p.text(app.data.nativeText("credits.assetsNote"), 60, y, 20, false, theme::text, 28, Align::Left, 960, false, true);
+  y += noteH + 20;
+  app.pageScrollMax = y - 30;
 }
 
 } // namespace gf

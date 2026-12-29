@@ -1076,12 +1076,60 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
     },
 };
 
+static const std::map<std::string, std::map<std::string, const char*>> kNativeTexts2 = {
+    {"en", {{"app.privacy1", "This app does not collect, transmit or sell any personal data of its own. It has no analytics, trackers or accounts of its own."},
+            {"app.privacy2", "Your settings and the anonymous account tokens for the servers you use are stored only on this device. When you select a server, the app connects to godfield.net or to your chosen custom server; those servers receive your IP address and what playing needs (your prophet name and your room and battle actions) under their own privacy policies, so please review theirs before playing."},
+            {"app.privacy3", "God Field is a fan project by its players. This app is not affiliated with Guuji, Ami or godfield.net."},
+            {"credits.assetsNote", "God Field artwork, music, sounds and texts belong to their authors. This client is an unofficial fan project."}}},
+    {"es", {{"app.privacy1", "Esta aplicación no recopila, transmite ni vende ningún dato personal propio. No tiene analíticas, rastreadores ni cuentas propias."},
+            {"app.privacy2", "Tu configuración y los tokens anónimos de las cuentas de los servidores que usas se guardan solo en este dispositivo. Cuando seleccionas un servidor, la aplicación se conecta a godfield.net o al servidor personalizado que elijas; esos servidores reciben tu dirección IP y lo necesario para jugar (tu nombre de profeta y tus acciones en salas y batallas) según sus propias políticas de privacidad, así que revísalas antes de jugar."},
+            {"app.privacy3", "God Field es un proyecto fan de sus jugadores. Esta aplicación no está afiliada a Guuji, Ami ni a godfield.net."},
+            {"credits.assetsNote", "Las ilustraciones, la música, los sonidos y los textos de God Field pertenecen a sus autores. Este cliente es un proyecto fan no oficial."}}},
+    {"fr", {{"app.privacy1", "Cette application ne collecte, ne transmet ni ne vend aucune donnée personnelle qui lui soit propre. Elle n'a ni analytique, ni traceurs, ni comptes propres."},
+            {"app.privacy2", "Vos réglages et les jetons de compte anonyme des serveurs que vous utilisez ne sont stockés que sur cet appareil. Quand vous sélectionnez un serveur, l'application se connecte à godfield.net ou au serveur personnalisé de votre choix ; ces serveurs reçoivent votre adresse IP et ce qui est nécessaire pour jouer (votre nom de prophète et vos actions en salle et en combat) selon leurs propres politiques de confidentialité, veuillez les consulter avant de jouer."},
+            {"app.privacy3", "God Field est un projet fan de ses joueurs. Cette application n'est affiliée ni à Guuji, ni à Ami, ni à godfield.net."},
+            {"credits.assetsNote", "Les illustrations, la musique, les sons et les textes de God Field appartiennent à leurs auteurs. Ce client est un projet fan non officiel."}}},
+    {"ja", {{"app.privacy1", "このアプリ自体が個人データを収集、送信、販売することはありません。アプリ自身の解析、トラッカー、アカウントはありません。"},
+            {"app.privacy2", "設定と、使用するサーバーごとの匿名アカウントトークンはこの端末にのみ保存されます。サーバーを選択すると、アプリは godfield.net または選択したカスタムサーバーに接続します。それらのサーバーはあなたの IP アドレスと、プレイに必要な情報（預言者名、ルームやバトルの操作）を受け取り、それぞれのプライバシーポリシーが適用されますので、プレイ前にご確認ください。"},
+            {"app.privacy3", "God Field はプレイヤーによるファンプロジェクトです。このアプリは Guuji、Ami、godfield.net とは関係ありません。"},
+            {"credits.assetsNote", "God Field のアートワーク、音楽、効果音、テキストは各作者に帰属します。このクライアントは非公式のファンプロジェクトです。"}}},
+    {"ko", {{"app.privacy1", "이 앱은 자체적으로 개인정보를 수집, 전송 또는 판매하지 않습니다. 자체 분석, 추적기 또는 계정이 없습니다."},
+            {"app.privacy2", "설정과 사용하는 서버의 익명 계정 토큰은 이 기기에만 저장됩니다. 서버를 선택하면 앱은 godfield.net 또는 선택한 맞춤 서버에 연결됩니다. 해당 서버는 귀하의 IP 주소와 플레이에 필요한 정보(예언자 이름, 방과 전투 행동)를 자체 개인정보처리방침에 따라 수신하므로, 플레이 전에 확인하세요."},
+            {"app.privacy3", "God Field는 플레이어들의 팬 프로젝트입니다. 이 앱은 Guuji, Ami, godfield.net과 관련이 없습니다."},
+            {"credits.assetsNote", "God Field의 아트워크, 음악, 소리, 텍스트는 각 저작자에게 귀속됩니다. 이 클라이언트는 비공식 팬 프로젝트입니다."}}},
+    {"pt", {{"app.privacy1", "Este aplicativo não coleta, transmite ou vende nenhum dado pessoal próprio. Ele não tem análises, rastreadores nem contas próprias."},
+            {"app.privacy2", "Suas configurações e os tokens anônimos das contas dos servidores que você usa são armazenados apenas neste dispositivo. Quando você seleciona um servidor, o aplicativo se conecta ao godfield.net ou ao servidor personalizado escolhido; esses servidores recebem seu endereço IP e o necessário para jogar (seu nome de profeta e suas ações em salas e batalhas) sob suas próprias políticas de privacidade, então leia-as antes de jogar."},
+            {"app.privacy3", "God Field é um projeto de fãs de seus jogadores. Este aplicativo não é afiliado a Guuji, Ami ou godfield.net."},
+            {"credits.assetsNote", "As ilustrações, músicas, sons e textos de God Field pertencem aos seus autores. Este cliente é um projeto de fãs não oficial."}}},
+    {"ru", {{"app.privacy1", "Это приложение не собирает, не передаёт и не продаёт никакие персональные данные от своего имени. У него нет аналитики, трекеров или собственных аккаунтов."},
+            {"app.privacy2", "Ваши настройки и анонимные токены аккаунтов используемых серверов хранятся только на этом устройстве. Когда вы выбираете сервер, приложение подключается к godfield.net или к выбранному вами пользовательскому серверу; эти серверы получают ваш IP-адрес и данные, необходимые для игры (имя пророка и ваши действия в комнатах и боях), в соответствии с их собственными политиками конфиденциальности - ознакомьтесь с ними перед игрой."},
+            {"app.privacy3", "God Field - фан-проект его игроков. Это приложение не связано с Guuji, Ami или godfield.net."},
+            {"credits.assetsNote", "Иллюстрации, музыка, звуки и тексты God Field принадлежат их авторам. Этот клиент - неофициальный фан-проект."}}},
+    {"tr", {{"app.privacy1", "Bu uygulama kendisine ait hiçbir kişisel veriyi toplamaz, iletmez veya satmaz. Kendi analizleri, izleyicileri veya hesapları yoktur."},
+            {"app.privacy2", "Ayarlarınız ve kullandığınız sunucuların anonim hesap belirteçleri yalnızca bu cihazda saklanır. Bir sunucu seçtiğinizde uygulama godfield.net adresine veya seçtiğiniz özel sunucuya bağlanır; bu sunucular IP adresinizi ve oynamak için gerekenleri (peygamber adınız ile oda ve savaş eylemleriniz) kendi gizlilik politikaları kapsamında alır, lütfen oynamadan önce onları inceleyin."},
+            {"app.privacy3", "God Field, oyuncularının bir hayran projesidir. Bu uygulama Guuji, Ami veya godfield.net ile ilişkili değildir."},
+            {"credits.assetsNote", "God Field çizimleri, müziği, sesleri ve metinleri yazarlarına aittir. Bu istemci resmî olmayan bir hayran projesidir."}}},
+    {"zh-hans", {{"app.privacy1", "本应用不收集、传输或出售任何自身个人数据。它没有自己的分析、跟踪器或账户。"},
+            {"app.privacy2", "您的设置和所用服务器的匿名账户令牌仅存储在本设备上。当您选择服务器时，应用会连接到 godfield.net 或您选择的自定义服务器；这些服务器会收到您的 IP 地址和游戏所需的数据（您的先知名称以及房间和战斗操作），受其各自隐私政策的约束，请在游玩前查阅。"},
+            {"app.privacy3", "God Field 是玩家们的同人项目。本应用与 Guuji、Ami 或 godfield.net 无隶属关系。"},
+            {"credits.assetsNote", "God Field 的美术、音乐、音效和文本归其作者所有。本客户端是非官方同人项目。"}}},
+    {"zh-hant", {{"app.privacy1", "本應用不收集、傳輸或出售任何自身個人資料。它沒有自己的分析、追蹤器或帳戶。"},
+            {"app.privacy2", "您的設定和所用伺服器的匿名帳戶權杖僅儲存在本裝置上。當您選擇伺服器時，應用會連線到 godfield.net 或您選擇的自訂伺服器；這些伺服器會收到您的 IP 位址和遊戲所需的資料（您的先知名稱以及房間和戰鬥操作），受其各自隱私權政策約束，請在遊玩前查閱。"},
+            {"app.privacy3", "God Field 是玩家們的同人專案。本應用與 Guuji、Ami 或 godfield.net 無隸屬關係。"},
+            {"credits.assetsNote", "God Field 的美術、音樂、音效和文字歸其作者所有。本用戶端是非官方同人專案。"}}},
+};
+
 std::string GameData::nativeText(const std::string& key) const {
   auto findIn = [&](const std::string& lang) -> const char* {
     auto lit = kNativeTexts.find(lang);
-    if (lit == kNativeTexts.end()) return nullptr;
-    auto kit = lit->second.find(key);
-    return kit == lit->second.end() ? nullptr : kit->second;
+    if (lit == kNativeTexts.end()) lit = kNativeTexts2.find(lang);
+    if (lit == kNativeTexts.end() || lit->second.find(key) == lit->second.end()) {
+      auto lit2 = kNativeTexts2.find(lang);
+      if (lit2 == kNativeTexts2.end()) return nullptr;
+      auto kit2 = lit2->second.find(key);
+      return kit2 == lit2->second.end() ? nullptr : kit2->second;
+    }
+    return lit->second.find(key)->second;
   };
   if (const char* s = findIn(language_)) return s;
   if (const char* s = findIn("en")) return s;

@@ -148,11 +148,13 @@ void App::closeDialog() {
 }
 
 bool App::canGoBack() const {
-  return bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
+  return privacyOpen || creditsOpen || bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
 }
 
 void App::goBack() {
   play("click");
+  if (creditsOpen) { creditsOpen = false; wheelDelta = 0; return; }
+  if (privacyOpen) { privacyOpen = false; wheelDelta = 0; return; }
   if (bibleOpen) { bibleOpen = false; wheelDelta = 0; return; }
   if (dialog != Dialog::None) { closeDialog(); return; }
   if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
@@ -213,6 +215,8 @@ void App::submitName(const std::string& rawName) {
 void App::toggleBible() {
   play("click");
   if (dialog != Dialog::None) closeDialog();
+  privacyOpen = false;
+  creditsOpen = false;
   bibleOpen = !bibleOpen;
   wheelDelta = 0;
   if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
@@ -220,6 +224,8 @@ void App::toggleBible() {
 
 void App::toggleSettings() {
   play("click");
+  privacyOpen = false;
+  creditsOpen = false;
   if (screen == Screen::Settings) screen = config.userName.empty() ? Screen::Home : Screen::Menu;
   else screen = Screen::Settings;
   activeFieldId.clear();
@@ -888,7 +894,7 @@ void App::drawTopBar() {
   };
   bool settingsOrHome = screen == Screen::Home || screen == Screen::Settings;
   float titleX = 130;
-  if (screen == Screen::Home && !bibleOpen) {
+  if (screen == Screen::Home && !bibleOpen && !privacyOpen && !creditsOpen) {
     // Server selector button (not part of the original page, kept small).
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
@@ -903,7 +909,9 @@ void App::drawTopBar() {
   }
   // Title.
   std::string title;
-  if (bibleOpen) title = data.text("reference", "reference");
+  if (creditsOpen) title = data.nativeText("settings.credits");
+  else if (privacyOpen) title = data.text("settings", "privacyPolicy");
+  else if (bibleOpen) title = data.text("reference", "reference");
   else if (screen == Screen::Settings) title = data.text("settings", "settings");
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
@@ -1018,7 +1026,11 @@ void App::draw() {
   // Body content clipped to the body region.
   p.pushClip(0, 30, 1080, 660);
   uiLayer = 0;
-  if (bibleOpen) {
+  if (privacyOpen) {
+    drawPrivacyPage(*this);
+  } else if (creditsOpen) {
+    drawCreditsPage(*this);
+  } else if (bibleOpen) {
     drawBible(*this);
   } else {
     switch (screen) {
@@ -1034,7 +1046,7 @@ void App::draw() {
   drawTopBar();
   drawBottomBar();
 
-  if (dialog != Dialog::None && !bibleOpen) {
+  if (dialog != Dialog::None && !bibleOpen && !privacyOpen && !creditsOpen) {
     uiLayer = 1;
     drawDialogs();
     uiLayer = 0;
