@@ -232,12 +232,6 @@ static void drawCursesPage(App& app, float contentX, float contentY, float& scro
 
 static void drawCatalogPage(App& app, const std::string& catKey, float contentX, float contentY, float& scroll, float wheel) {
   auto& p = app.p;
-  std::string mode = app.roomMode.empty() ? "training" : app.roomMode;
-  RoomSetup setup = app.data.setupForMode(mode);
-  auto isInMode = [&](const ItemDef& c) {
-    if (!c.modes.empty() && std::find(c.modes.begin(), c.modes.end(), mode) == c.modes.end()) return false;
-    return std::find(setup.hiddenCards.begin(), setup.hiddenCards.end(), c.key) == setup.hiddenCards.end();
-  };
   // With a search query, match card names/keys across every category
   // (deck-building and similar mods bury cards deep in the catalog);
   // without one, show the current category page as before.

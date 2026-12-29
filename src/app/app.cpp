@@ -1041,7 +1041,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       replaySetup = (doc.contains("setup") && doc["setup"].is_object()) ? doc["setup"] : ojson();
       replayLastCount = 0;
     }
-    if (doc.contains("game") && doc["game"].is_object() && g.updateCount != replayLastCount) {
+    if (doc.contains("game") && doc["game"].is_object() && (long long)g.updateCount != (long long)replayLastCount) {
       replaySnaps.push_back(doc["game"]);
       replayLastCount = g.updateCount;
     }

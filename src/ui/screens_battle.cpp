@@ -589,7 +589,7 @@ static void drawEffects(App& app, Battle& b) {
       p.image(gt, x + ox, y + oy, 300, 300);
       p.popClip();
     } else if (kind == "confusion") {
-      float x = 30, y = BY + 130;
+      float x = 30;
       float el = (float)elapsedMs(app, e);
       float phase = el / 1000.0f;
       float top = 130.0f;

@@ -32,7 +32,6 @@ static void drawModeCard(App& app, const ModeInfo* mode, int baseIndex, const Re
 }
 
 void drawMenu(App& app) {
-  auto& p = app.p;
   drawBackdropImage(app, "/images/screens/menu.webp");
   auto keys = app.data.menuModes();
   int n = (int)keys.size();

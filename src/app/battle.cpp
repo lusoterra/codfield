@@ -396,9 +396,6 @@ void Battle::loseOverflow(int side, const std::optional<ItemSlot>& slot, bool le
   e.models = {0, slot->modelId};
   addEffect(e, 1000);
   playSfx("remove-items");
-  if (FighterState* f = board.badgeFighter[side] >= 0 ? fighter(board.badgeFighter[side]) : nullptr) {
-    // The overflow card is no longer a performed miracle.
-  }
 }
 
 void Battle::removeRest(int side, bool offering) {
@@ -746,7 +743,6 @@ void Battle::loadBoardFromGame(const GameState& game) {
 void Battle::applyTruth(const GameState& game) { reconcileFromGame(game); }
 
 void Battle::reconcileFromGame(const GameState& game) {
-  const Rules& rules = app.data.rules();
   for (auto& p : game.players) {
     FighterState* f = fighter(p.id);
     if (!f) {
@@ -1134,7 +1130,6 @@ void Battle::submit() {
   if (!sf) return;
   bool defending = phase == BattlePhase::Defense;
   auto selected = chosenModels();
-  int mpCost = calculateMpCost(selected);
   bool hasWeapon = false;
   for (auto& c : hand) {
     if (c.used) continue;
