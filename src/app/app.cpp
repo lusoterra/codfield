@@ -385,6 +385,7 @@ void App::goBack() {
   play("click");
   if (replayActive) { exitReplay(); return; }
   if (replayOpen) { replayOpen = false; wheelDelta = 0; return; }
+  if (chatLogOpen) { chatLogOpen = false; return; }
   if (creditsOpen) { creditsOpen = false; wheelDelta = 0; return; }
   if (privacyOpen) { privacyOpen = false; wheelDelta = 0; return; }
   if (bibleOpen) { bibleOpen = false; wheelDelta = 0; return; }
@@ -484,6 +485,8 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   recoveringRoom = false;
   roomRecoverAttempts = 0;
   recoveringUserCount = false;
+  stopChatWatches();
+  chatLogOpen = false;
   replaySnaps.clear();
   replaySaved = false;
   replayLastCount = 0;
@@ -649,13 +652,29 @@ void App::chooseModeCard(const std::string& modeKey) {
     else showToast(data.nativeText("app.connecting"), 2.0);
     return;
   }
-  if (m->base != "training") {
-    showToast(data.nativeText("app.modeUnavailable"), 3.0);
+  // Queue modes (Royal Duel and mod queues) open their start page first;
+  // private rooms ask for a password / room code before creating or joining.
+  if (m->isQueue()) {
+    duelMode = modeKey;
+    duelRecordLoaded = false;
+    duelRating = duelGames = -1;
+    showRanking = false;
+    rankingLoaded = false;
+    screen = Screen::Duel;
+    fetchDuelRecord();
+    return;
+  }
+  if (m->index == 1) {
+    pendingPrivateMode = modeKey;
+    privateCodeInput.clear();
+    privatePasswordInput.clear();
+    openDialog(Dialog::PrivateRoom);
     return;
   }
   ojson payload = ojson::object();
   payload["mode"] = modeKey;
   payload["userName"] = config.userName;
+  if (m->base == "training") payload["lang"] = data.language();
   api.callFunction("create-room", payload, [this, modeKey](bool ok, const ojson& res, const std::string& err) {
     if (!ok) { showToast(data.nativeText("app.createRoomFailed") + err, 4.0); return; }
     std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
@@ -682,7 +701,16 @@ void App::enterRoom(const std::string& mode, const std::string& id) {
   if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
   data.enterSetup(mode, std::nullopt);
   const ModeInfo* mi = data.mode(mode);
-  screen = (mi && mi->isQueue()) ? Screen::Menu : Screen::Training;
+  if (mi && mi->isQueue()) {
+    screen = Screen::Queue;
+    queueStartMs = nowMs;
+  } else if (mi && mi->index == 1) {
+    screen = Screen::Lobby;
+  } else {
+    screen = Screen::Training;
+  }
+  lastRoomActivityMs = nowMs;
+  if (mi && mi->index == 1) startChatWatches();
   autoTrainingStarted = false;
   std::string path = "modes/" + mode + "/rooms/" + id;
   roomWatch = api.watchDoc(path, [this](const ojson& doc) { onRoomSnapshot(doc); },
@@ -690,6 +718,8 @@ void App::enterRoom(const std::string& mode, const std::string& id) {
 }
 
 void App::sendRoomAction(const std::string& action, const ojson& payload, bool activity, JsonCallback cb) {
+  (void)activity;
+  lastRoomActivityMs = nowMs;
   ojson p = payload.is_object() ? payload : ojson::object();
   p["mode"] = roomMode;
   p["roomId"] = roomId;
@@ -708,6 +738,7 @@ void App::leaveRoom() {
     api.callFunction("leave-room", p, [](bool, const ojson&, const std::string&) {});
   }
   if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+  stopChatWatches();
   battle.reset();
   replaySnaps.clear();
   replaySaved = false;
@@ -788,6 +819,145 @@ void App::onRoomWatchStatus(long status) {
   }
 }
 
+void App::startChatWatches() {
+  stopChatWatches();
+  chatLog.clear();
+  chatQueue.clear();
+  chatCrossing.clear();
+  chatDraft.clear();
+  chatToTeam = false;
+  chatLastKey.clear();
+  chatTeamKey = -1;
+  chatNextSpawnAt = 0;
+  if (roomId.empty()) return;
+  std::string pathAll = "modes/" + roomMode + "/rooms/" + roomId + "/messages/all";
+  chatAllStartedAt = nowMs;
+  chatWatchAll = api.watchDoc(pathAll, [this](const ojson& d) { onChatDoc(d, false); });
+  refreshChatAudience();
+}
+
+void App::stopChatWatches() {
+  if (chatWatchAll) { api.unwatch(chatWatchAll); chatWatchAll = 0; }
+  if (chatWatchTeam) { api.unwatch(chatWatchTeam); chatWatchTeam = 0; }
+  chatTeamKey = -1;
+}
+
+void App::refreshChatAudience() {
+  if (roomId.empty()) return;
+  const ModeInfo* mi = data.mode(roomMode);
+  if (!mi || mi->index != 1) return;
+  int team = -1;
+  if (battle && battle->self()) team = battle->self()->team;
+  if (team <= 0) {
+    if (chatWatchTeam) { api.unwatch(chatWatchTeam); chatWatchTeam = 0; }
+    chatTeamKey = -1;
+    if (chatToTeam) {
+      chatDraft.clear();
+      chatToTeam = false;
+    }
+    return;
+  }
+  if (chatTeamKey == team && chatWatchTeam) return;
+  if (chatWatchTeam) { api.unwatch(chatWatchTeam); chatWatchTeam = 0; }
+  chatTeamKey = team;
+  chatTeamStartedAt = nowMs;
+  std::string path = "modes/" + roomMode + "/rooms/" + roomId + "/messages/team" + std::to_string(team);
+  chatWatchTeam = api.watchDoc(path, [this](const ojson& d) { onChatDoc(d, true); });
+}
+
+void App::onChatDoc(const ojson& doc, bool teamChannel) {
+  // The server repeats the last message to a new listener; ignore the first
+  // two seconds of each channel like the web client.
+  double started = teamChannel ? chatTeamStartedAt : chatAllStartedAt;
+  if (nowMs - started < 2000) return;
+  if (!doc.is_object() || doc.empty()) return;
+  std::string userId = (doc.contains("userId") && doc["userId"].is_string()) ? doc["userId"].get<std::string>() : "";
+  std::string text = (doc.contains("text") && doc["text"].is_string()) ? doc["text"].get<std::string>() : "";
+  if (text.empty()) return;
+  std::string upd = (doc.contains("__documentUpdateTime") && doc["__documentUpdateTime"].is_string())
+                         ? doc["__documentUpdateTime"].get<std::string>()
+                         : "";
+  std::string key = userId + "|" + text + "|" + upd;
+  if (key == chatLastKey) return;
+  chatLastKey = key;
+  int inFlight = 0;
+  for (auto& e : chatQueue) if (e.userId == userId) inFlight++;
+  for (auto& c : chatCrossing) if (c.entry.userId == userId) inFlight++;
+  if (inFlight >= 3) return; // MAX_CHAT_MESSAGES_PER_USER
+  std::string sender;
+  for (auto& u : roomState.users) {
+    if (u.id == userId) { sender = u.name; break; }
+  }
+  if (sender.empty() && doc.contains("name") && doc["name"].is_string()) sender = doc["name"].get<std::string>();
+  if (sender.empty()) sender = userId;
+  ChatEntry entry{userId, sender, text, teamChannel};
+  chatLog.push_back(entry);
+  if (chatLog.size() > 40) chatLog.erase(chatLog.begin());
+  chatQueue.push_back(entry);
+}
+
+bool App::sendChat() {
+  std::string text = trim(chatDraft);
+  if (text.empty()) return false;
+  std::string selfUid = api.identity().uid;
+  int inFlight = 0;
+  for (auto& e : chatQueue) if (e.userId == selfUid) inFlight++;
+  for (auto& c : chatCrossing) if (c.entry.userId == selfUid) inFlight++;
+  if (inFlight >= 3) return false;
+  ojson payload = ojson::object();
+  payload["text"] = text;
+  payload["team"] = (chatToTeam && chatTeamKey > 0) ? ojson(chatTeamKey) : ojson(nullptr);
+  sendRoomAction("post-message", payload, true);
+  chatDraft.clear();
+  return true;
+}
+
+void App::fetchDuelRecord() {
+  if (duelMode.empty()) return;
+  ojson payload = ojson::object();
+  payload["mode"] = duelMode;
+  api.callFunction("get-record", payload, [this](bool ok, const ojson& res, const std::string&) {
+    duelRecordLoaded = true;
+    if (!ok || !res.is_object()) { duelRating = duelGames = -1; return; }
+    auto geti = [](const ojson& j, const char* k) {
+      if (!j.contains(k)) return 0;
+      const ojson& v = j[k];
+      if (v.is_number_integer()) return (int)v.get<long long>();
+      if (v.is_number_unsigned()) return (int)v.get<unsigned long long>();
+      if (v.is_number_float()) {
+        double d = v.get<double>();
+        if (std::isfinite(d) && std::floor(d) == d) return (int)d;
+      }
+      return 0;
+    };
+    duelRating = 1500 + geti(res, "rating");
+    duelGames = geti(res, "gameCount");
+  });
+}
+
+void App::loadRanking() {
+  if (rankingLoaded || duelMode.empty()) return;
+  rankingLoaded = true;
+  api.getDoc("rankings/" + duelMode, [this](bool ok, const ojson& doc, const std::string&) {
+    rankingRows.clear();
+    if (!ok || !doc.is_object() || !doc.contains("records") || !doc["records"].is_array()) return;
+    int rank = 0;
+    int previous = 0;
+    bool first = true;
+    for (auto& rec : doc["records"]) {
+      if (!rec.is_object()) continue;
+      std::string name = (rec.contains("userName") && rec["userName"].is_string()) ? rec["userName"].get<std::string>() : "";
+      int rating = 0;
+      if (rec.contains("rating") && rec["rating"].is_number_integer()) rating = (int)rec["rating"].get<long long>();
+      else if (rec.contains("rating") && rec["rating"].is_number_unsigned()) rating = (int)rec["rating"].get<unsigned long long>();
+      if (first || rating != previous) rank = (int)rankingRows.size() + 1;
+      first = false;
+      previous = rating;
+      rankingRows.push_back({name, {rank, 1500 + rating}});
+    }
+  });
+}
+
 void App::onRoomSnapshot(const ojson& doc) {
   if (roomId.empty()) return;
   if (doc.is_null() || !doc.is_object() || doc.empty()) {
@@ -820,6 +990,29 @@ void App::onRoomSnapshot(const ojson& doc) {
   bool member = false;
   for (auto& u : roomState.users) if (u.id == selfUid) { member = true; break; }
   if (!member) {
+    bool wasDropped = false;
+    if (doc.is_object() && doc.contains("droppedUserIds") && doc["droppedUserIds"].is_array()) {
+      for (auto& v : doc["droppedUserIds"])
+        if (v.is_string() && v.get<std::string>() == selfUid) wasDropped = true;
+    }
+    if (roomMember && !wasDropped) {
+      // Removed by the owner (not dropped for absence): leave instead of rejoining.
+      if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+      stopChatWatches();
+      battle.reset();
+      roomHasGame = false;
+      roomMember = false;
+      joiningRoom = false;
+      roomMode.clear();
+      roomId.clear();
+      lastSetupDump.clear();
+      recoveringRoom = false;
+      roomRecoverAttempts = 0;
+      data.enterSetup("training", std::nullopt);
+      screen = Screen::Menu;
+      showToast(data.nativeText("app.noLongerInRoom"), 3.0);
+      return;
+    }
     if (!joiningRoom && !config.userName.empty()) {
       joiningRoom = true;
       roomMember = false;
@@ -827,6 +1020,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       p["mode"] = roomMode;
       p["roomId"] = roomId;
       p["userName"] = config.userName;
+      if (!pendingJoinPassword.empty()) p["password"] = pendingJoinPassword;
       api.callFunction("join-room", p, [this](bool ok, const ojson&, const std::string& err) {
         joiningRoom = false;
         if (!ok) showToast(data.nativeText("app.joinRoomFailed") + err, 4.0);
@@ -836,6 +1030,7 @@ void App::onRoomSnapshot(const ojson& doc) {
   }
   roomMember = true;
   joiningRoom = false;
+  pendingJoinPassword.clear();
 
   if (roomState.game) {
     const GameState& g = *roomState.game;
@@ -859,6 +1054,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       roomHasGame = true;
       screen = Screen::Battle;
     }
+    refreshChatAudience();
     config.lastMode = roomMode;
     config.lastRoomId = roomId;
     config.lastGameUpdatedAt = nowMs;
@@ -977,8 +1173,14 @@ void App::drawDialogTiebreak() {
     drawPressOverlay(*this, br, 25);
     if (clicked(br)) {
       play("click");
-      config.trainingTiebreakGF = item.value;
-      saveConfig();
+      if (tiebreakForLobby) {
+        ojson pl = ojson::object();
+        pl["gf"] = item.value;
+        sendRoomAction("set-tiebreak", pl, true);
+      } else {
+        config.trainingTiebreakGF = item.value;
+        saveConfig();
+      }
       closeDialog();
       return;
     }
@@ -1061,6 +1263,87 @@ void App::drawDialogImportAccount() {
   p.text(data.nativeText("settings.importFromFile"), file.x, file.y, 24, true, theme::mint, file.h, Align::Center, file.w, true);
   drawPressOverlay(*this, file, 8);
   if (clicked(file)) pickAccountFileForImport();
+  Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
+  p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
+  p.text(data.nativeText("server.close"), close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
+  drawPressOverlay(*this, close, 8);
+  if (clicked(close)) { play("click"); closeDialog(); return; }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogKickUser() {
+  float w = 480, h = 300;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::roseWhisper, 20);
+  p.text(kickUserName, x + 20, y + 24, 40, true, theme::brand, 60, Align::Center, w - 40, true);
+  Rect br{x + 20, y + 110, w - 40, 104};
+  p.rect(br.x, br.y, br.w, br.h, theme::red, 20);
+  p.rect(br.x + 4, br.y + 4, br.w - 8, br.h - 8, Color(0, 0, 0, 0), 16, 2, theme::roseWhisper);
+  p.text(data.text("private", "kick"), br.x, br.y, 44, true, theme::roseWhisper, br.h, Align::Center, br.w, true);
+  drawPressOverlay(*this, br, 20);
+  if (clicked(br)) {
+    play("click");
+    closeDialog();
+    ojson pl = ojson::object();
+    pl["userId"] = kickUserId;
+    sendRoomAction("kick-user", pl, true);
+    return;
+  }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogPrivateRoom() {
+  float w = 640, h = 430;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text(data.nativeText("lobby.room"), x, y + 14, 40, true, theme::brand, 54, Align::Center, w);
+  p.text(data.nativeText("lobby.codePh"), x + 30, y + 82, 22, true, theme::olive, 30);
+  Rect codeF{x + 30, y + 112, w - 60, 40};
+  textField(*this, "priv.code", codeF, privateCodeInput, 64, 22, theme::input, theme::olive, false, false,
+            data.nativeText("lobby.codePh"));
+  p.text(data.text("menu", "roomPassword"), x + 30, y + 166, 22, true, theme::olive, 30);
+  Rect passF{x + 30, y + 196, w - 60, 40};
+  textField(*this, "priv.pass", passF, privatePasswordInput, 20, 22, theme::input, theme::olive, false, false,
+            data.text("menu", "roomPassword"));
+  std::string mode = pendingPrivateMode;
+  auto doCreate = [this, mode]() {
+    closeDialog();
+    ojson payload = ojson::object();
+    payload["mode"] = mode;
+    payload["userName"] = config.userName;
+    std::string pw = trim(privatePasswordInput);
+    if (!pw.empty()) payload["password"] = pw;
+    api.callFunction("create-room", payload, [this, mode](bool ok, const ojson& res, const std::string& err) {
+      if (!ok) { showToast(data.nativeText("app.createRoomFailed") + err, 4.0); return; }
+      std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
+      if (rid.empty()) { showToast(data.nativeText("app.noRoomId"), 3.0); return; }
+      enterRoom(mode, rid);
+    });
+  };
+  auto doJoin = [this, mode]() {
+    std::string code = trim(privateCodeInput);
+    if (code.empty()) return;
+    pendingJoinPassword = trim(privatePasswordInput);
+    closeDialog();
+    enterRoom(mode, code);
+  };
+  if (activeFieldId == "priv.code") {
+    activeSubmit = [doJoin]() { doJoin(); };
+  } else if (activeFieldId == "priv.pass") {
+    activeSubmit = [doCreate]() { doCreate(); };
+  }
+  Rect create{x + 30, y + 262, 200, 54};
+  p.rect(create.x, create.y, create.w, create.h, theme::brandBlue, 10);
+  p.text(data.nativeText("lobby.create"), create.x, create.y, 26, true, theme::mint, create.h, Align::Center, create.w, true);
+  drawPressOverlay(*this, create, 10);
+  if (clicked(create)) { play("click"); doCreate(); return; }
+  Rect join{x + 250, y + 262, 200, 54};
+  p.rect(join.x, join.y, join.w, join.h, theme::brandBlue, 10);
+  p.text(data.nativeText("lobby.join"), join.x, join.y, 26, true, theme::mint, join.h, Align::Center, join.w, true);
+  drawPressOverlay(*this, join, 10);
+  if (clicked(join)) { play("click"); doJoin(); return; }
   Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
   p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
   p.text(data.nativeText("server.close"), close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
@@ -1169,6 +1452,9 @@ void App::drawDialogs() {
     case Dialog::Abandon: drawDialogAbandon(); break;
     case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
     case Dialog::ImportAccount: drawDialogImportAccount(); break;
+    case Dialog::PrivateRoom: drawDialogPrivateRoom(); break;
+    case Dialog::RoomMods: drawDialogRoomMods(); break;
+    case Dialog::KickUser: drawDialogKickUser(); break;
     case Dialog::Servers: drawDialogServers(); break;
     case Dialog::Language: drawDialogLanguage(); break;
     default: break;
@@ -1219,7 +1505,8 @@ void App::drawTopBar() {
   else if (privacyOpen) title = data.text("settings", "privacyPolicy");
   else if (bibleOpen) title = data.text("reference", "reference");
   else if (screen == Screen::Settings) title = data.text("settings", "settings");
-  else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle)) title = data.modeName(roomMode);
+  else if (screen == Screen::Duel) title = data.modeName(duelMode);
+  else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle || screen == Screen::Lobby || screen == Screen::Queue)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
   // Doom counter (G.F.) shown during a battle.
   if (screen == Screen::Battle && battle && battle->hasStarted) {
@@ -1243,7 +1530,7 @@ void App::drawTopBar() {
 
 void App::drawBottomBar() {
   p.rect(0, 690, 1080, 30, theme::bar);
-  if (!config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::mint, 30, Align::Center, 200, true);
+  if (!config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::barInk, 30, Align::Center, 200, true);
   auto face = [&](const Rect& r, const char* svg, const std::string& label) {
     Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
     p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
@@ -1255,7 +1542,39 @@ void App::drawBottomBar() {
     p.text(label, ix + 30, fr.y, labelSize, false, theme::barText, 24, Align::Left, fr.w - (ix - fr.x) - 34);
     drawPressOverlay(*this, r, 5);
   };
-  if (screen == Screen::Home || screen == Screen::Settings) {
+  const ModeInfo* roomMi = data.mode(roomMode);
+  bool privateChat = roomMi && roomMi->index == 1 && !roomId.empty() && (screen == Screen::Lobby || screen == Screen::Battle);
+  if (privateChat) {
+    if (!chatHidden) {
+      std::string audience = data.text("private", chatToTeam ? "chatToTeam" : "chatToAll");
+      textField(*this, "chat.draft", Rect{215, 693, 380, 24}, chatDraft, (size_t)std::max(1, data.rules().maxChatLength), 18,
+                theme::input, theme::olive, false, false, audience);
+      if (activeFieldId == "chat.draft") {
+        activeSubmit = [this]() { sendChat(); };
+      }
+      Rect aud{605, 692, 150, 26};
+      p.rect(aud.x, aud.y, aud.w, aud.h, theme::barFace, 5);
+      Texture at = images.svg(chatToTeam ? icons::TEAM_CHAT_ICON : icons::ALL_CHAT_ICON, 96, 96);
+      bool audOn = chatTeamKey > 0;
+      p.icon(at, aud.x + 6, aud.y + 1, 24, 24, theme::barText.withAlpha(audOn ? 1.0f : 0.45f));
+      p.text(audience, aud.x + 34, aud.y + 1, 18, false, theme::barText.withAlpha(audOn ? 1.0f : 0.45f), 24, Align::Left, aud.w - 40, true);
+      drawPressOverlay(*this, aud, 5);
+      if (audOn && clicked(aud)) { play("click"); chatToTeam = !chatToTeam; }
+      Rect hist{765, 692, 110, 26};
+      p.rect(hist.x, hist.y, hist.w, hist.h, theme::barFace, 5);
+      Texture ht = images.svg(icons::HISTORY_ICON, 96, 96);
+      p.icon(ht, hist.x + 6, hist.y + 1, 24, 24, theme::barText);
+      p.text(data.text("private", "chatLog"), hist.x + 34, hist.y + 1, 18, false, theme::barText, 24, Align::Left, hist.w - 40, true);
+      drawPressOverlay(*this, hist, 5);
+      if (clicked(hist)) { play("click"); chatLogOpen = !chatLogOpen; }
+    }
+    Rect hideBtn{885, 692, 30, 26};
+    p.rect(hideBtn.x, hideBtn.y, hideBtn.w, hideBtn.h, theme::barFace, 5);
+    Texture he = images.svg(icons::HIDDEN_CHAT_ICON, 96, 96);
+    p.icon(he, hideBtn.x + 3, hideBtn.y + 1, 24, 24, theme::barText.withAlpha(chatHidden ? 1.0f : 0.65f));
+    drawPressOverlay(*this, hideBtn, 5);
+    if (clicked(hideBtn)) { play("click"); chatHidden = !chatHidden; }
+  } else if (screen == Screen::Home || screen == Screen::Settings) {
     Rect sb{440, 690, 200, 30};
     face(sb, icons::SETTINGS_ICON, data.text("settings", "settings"));
     if (clicked(sb)) toggleSettings();
@@ -1266,7 +1585,7 @@ void App::drawBottomBar() {
   Rect mute{vx, 690, 30, 30};
   const char* vic = level == 0 ? icons::MUTED_ICON : level <= 50 ? icons::LOW_VOLUME_ICON : icons::HIGH_VOLUME_ICON;
   Texture vt = images.svg(vic, 96, 96);
-  p.icon(vt, vx, 690, 30, 30, level == 0 ? theme::mint.withAlpha(0.25f) : theme::mint);
+  p.icon(vt, vx, 690, 30, 30, level == 0 ? theme::barInk.withAlpha(0.25f) : theme::barInk);
   if (clicked(mute)) {
     if (config.volume == 0) config.volume = lastVolume > 0 ? lastVolume : 50;
     else { lastVolume = config.volume; config.volume = 0; }
@@ -1276,7 +1595,7 @@ void App::drawBottomBar() {
   for (int i = 0; i < 10; i++) {
     Rect br{vx + 30 + i * 12, 690, 12, 30};
     bool on = level >= (i + 1) * 10;
-    p.rect(br.x + 1, 695, 10, 20, theme::mint.withAlpha(on ? 1.0f : 0.25f));
+    p.rect(br.x + 1, 695, 10, 20, theme::barInk.withAlpha(on ? 1.0f : 0.25f));
     if (clicked(br)) {
       config.volume = (i + 1) * 10;
       if (config.volume > 0) lastVolume = config.volume;
@@ -1314,6 +1633,7 @@ void App::draw() {
     keyBackspace = keyEnter = keyEscape = keyDelete = false;
     keyPaste = keyCopy = keyCut = keySelectAll = false;
     keyLeft = keyRight = keyHome = keyEnd = false;
+  keyUp = keyDown = false;
     textInput.clear();
     sleepMs(16); // avoid a busy spin while the swapchain is unavailable
     return;
@@ -1347,10 +1667,14 @@ void App::draw() {
       case Screen::Training: drawTraining(*this); break;
       case Screen::Battle: drawBattleScreen(*this); break;
       case Screen::Settings: drawSettings(*this); break;
+      case Screen::Lobby: drawLobby(*this); break;
+      case Screen::Duel: drawDuel(*this); break;
+      case Screen::Queue: drawQueue(*this); break;
     }
   }
   p.popClip();
 
+  if ((screen == Screen::Lobby || screen == Screen::Battle) && !roomId.empty()) drawChatOverlays();
   drawTopBar();
   drawBottomBar();
 
@@ -1373,6 +1697,7 @@ void App::draw() {
   keyBackspace = keyEnter = keyEscape = keyDelete = false;
   keyPaste = keyCopy = keyCut = keySelectAll = false;
   keyLeft = keyRight = keyHome = keyEnd = false;
+  keyUp = keyDown = false;
   textInput.clear();
   {
     int wantCursor = hoverTextCursor ? 2 : hoverPointer ? 1 : 0;
@@ -1421,6 +1746,8 @@ int App::run() {
           if (ev.key.key == SDLK_BACKSPACE) keyBackspace = true;
           else if (ev.key.key == SDLK_LEFT) keyLeft = true;
           else if (ev.key.key == SDLK_RIGHT) keyRight = true;
+          else if (ev.key.key == SDLK_UP) keyUp = true;
+          else if (ev.key.key == SDLK_DOWN) keyDown = true;
           else if (ev.key.key == SDLK_HOME) keyHome = true;
           else if (ev.key.key == SDLK_END) keyEnd = true;
           else if (!ev.key.repeat && ctrl && ev.key.key == SDLK_V) keyPaste = true;
@@ -1572,11 +1899,19 @@ int App::run() {
         extendAnchor();
         caretPos = ctrlHeld ? wordRight() : std::min((int)chars.size(), caretPos + 1);
       }
-      if (keyHome) {
+      if (activeFieldId == "chat.draft") {
+        if (keyUp && chatTeamKey > 0) {
+          chatToTeam = !chatToTeam;
+        }
+        if (keyDown) {
+          chatLogOpen = !chatLogOpen;
+        }
+      }
+      if (keyHome || (keyUp && activeFieldId != "chat.draft")) {
         extendAnchor();
         caretPos = 0;
       }
-      if (keyEnd) {
+      if (keyEnd || (keyDown && activeFieldId != "chat.draft")) {
         extendAnchor();
         caretPos = (int)chars.size();
       }
@@ -1622,6 +1957,21 @@ int App::run() {
     api.poll(gf::nowMs());
     nowMs = (double)(frameNow - startMs);
     if (battle) battle->tick(frameNow);
+    if (!roomId.empty() && (screen == Screen::Lobby || screen == Screen::Battle)) {
+      const ModeInfo* mi = data.mode(roomMode);
+      if (mi && mi->index == 1 && nowMs - lastRoomActivityMs > 200000)
+        sendRoomAction("keep-alive", ojson::object(), true);
+    }
+    if (screen == Screen::Queue && !roomId.empty()) {
+      const ModeInfo* mi = data.mode(roomMode);
+      double timeoutMs = (mi && mi->waitSeconds) ? (double)*mi->waitSeconds * 1000.0 : 10000.0;
+      if (nowMs - queueStartMs > timeoutMs) {
+        std::string mode = roomMode;
+        leaveRoom();
+        duelMode = mode;
+        screen = Screen::Duel;
+      }
+    }
     if (opts.autoPlay && !replayActive && battle && !battle->isPlaying() && nowMs - lastAutoMs > 320.0) {
       auto& b = *battle;
       auto cardOf = [&](int key) -> const HandCardState* { return b.findCardByKey(key); };

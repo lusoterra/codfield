@@ -45,7 +45,7 @@ void drawTraining(App& app) {
       p.text(app.data.text("private", "tiebreakNone"), tb.x + 40, tb.y + 34, 18, false, theme::mint, 24, Align::Center, 120, true);
     }
     drawPressOverlay(app, tb, 10);
-    if (app.clicked(tb)) { app.openDialog(Dialog::Tiebreak); }
+    if (app.clicked(tb)) { app.tiebreakForLobby = false; app.openDialog(Dialog::Tiebreak); }
     y += 70 + 50;
   } else {
     y += 50;

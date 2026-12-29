@@ -1132,9 +1132,22 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
     {"zh-hant", {{"settings.copyAccount", "複製帳戶"}, {"settings.downloadAccount", "下載帳戶"}, {"settings.importAccount", "匯入帳戶"}, {"settings.importFromFile", "從檔案匯入..."}, {"settings.pasteAccountPh", "貼上帳戶 JSON"}, {"settings.accountCopied", "帳戶已複製到剪貼簿。"}, {"settings.accountDownloaded", "帳戶檔案已儲存。"}, {"settings.accountImported", "帳戶已匯入。"}, {"settings.accountImportFailed", "無法匯入該帳戶。"}, {"settings.noAccount", "尚無帳戶 - 請先連線到伺服器。"}, {"replays.title", "重播"}, {"replays.play", "播放"}, {"replays.delete", "刪除"}, {"replays.openFile", "開啟檔案..."}, {"replays.save", "儲存重播"}, {"replays.saved", "重播已儲存。"}, {"replays.empty", "尚無已儲存的重播。"}, {"replays.loadError", "無法開啟該重播檔案。"}}},
 };
 
+static const std::map<std::string, std::map<std::string, const char*>> kNativeTexts4 = {
+    {"en", {{"lobby.cancel", "Cancel"}, {"lobby.room", "Room"}, {"lobby.mods", "Mods"}, {"lobby.create", "Create"}, {"lobby.join", "Join"}, {"lobby.codePh", "Room code"}, {"lobby.copied", "Room code copied."}, {"lobby.waiting", "Waiting for opponents..."}}},
+    {"es", {{"lobby.cancel", "Cancelar"}, {"lobby.room", "Sala"}, {"lobby.mods", "Mods"}, {"lobby.create", "Crear"}, {"lobby.join", "Unirse"}, {"lobby.codePh", "Código de sala"}, {"lobby.copied", "Código de sala copiado."}, {"lobby.waiting", "Esperando rivales..."}}},
+    {"fr", {{"lobby.cancel", "Annuler"}, {"lobby.room", "Salle"}, {"lobby.mods", "Mods"}, {"lobby.create", "Créer"}, {"lobby.join", "Rejoindre"}, {"lobby.codePh", "Code de salle"}, {"lobby.copied", "Code de salle copié."}, {"lobby.waiting", "En attente d'adversaires..."}}},
+    {"ja", {{"lobby.cancel", "キャンセル"}, {"lobby.room", "ルーム"}, {"lobby.mods", "Mod"}, {"lobby.create", "作成"}, {"lobby.join", "参加"}, {"lobby.codePh", "ルームコード"}, {"lobby.copied", "ルームコードをコピーしました。"}, {"lobby.waiting", "相手を待っています..."}}},
+    {"ko", {{"lobby.cancel", "취소"}, {"lobby.room", "방"}, {"lobby.mods", "모드"}, {"lobby.create", "만들기"}, {"lobby.join", "입장"}, {"lobby.codePh", "방 코드"}, {"lobby.copied", "방 코드가 복사되었습니다."}, {"lobby.waiting", "상대를 기다리는 중..."}}},
+    {"pt", {{"lobby.cancel", "Cancelar"}, {"lobby.room", "Sala"}, {"lobby.mods", "Mods"}, {"lobby.create", "Criar"}, {"lobby.join", "Entrar"}, {"lobby.codePh", "Código da sala"}, {"lobby.copied", "Código da sala copiado."}, {"lobby.waiting", "Aguardando adversários..."}}},
+    {"ru", {{"lobby.cancel", "Отмена"}, {"lobby.room", "Комната"}, {"lobby.mods", "Моды"}, {"lobby.create", "Создать"}, {"lobby.join", "Войти"}, {"lobby.codePh", "Код комнаты"}, {"lobby.copied", "Код комнаты скопирован."}, {"lobby.waiting", "Ожидание соперников..."}}},
+    {"tr", {{"lobby.cancel", "İptal"}, {"lobby.room", "Oda"}, {"lobby.mods", "Modlar"}, {"lobby.create", "Oluştur"}, {"lobby.join", "Katıl"}, {"lobby.codePh", "Oda kodu"}, {"lobby.copied", "Oda kodu kopyalandı."}, {"lobby.waiting", "Rakipler bekleniyor..."}}},
+    {"zh-hans", {{"lobby.cancel", "取消"}, {"lobby.room", "房间"}, {"lobby.mods", "模组"}, {"lobby.create", "创建"}, {"lobby.join", "加入"}, {"lobby.codePh", "房间代码"}, {"lobby.copied", "房间代码已复制。"}, {"lobby.waiting", "正在等待对手..."}}},
+    {"zh-hant", {{"lobby.cancel", "取消"}, {"lobby.room", "房間"}, {"lobby.mods", "模組"}, {"lobby.create", "建立"}, {"lobby.join", "加入"}, {"lobby.codePh", "房間代碼"}, {"lobby.copied", "房間代碼已複製。"}, {"lobby.waiting", "正在等待對手..."}}},
+};
+
 std::string GameData::nativeText(const std::string& key) const {
   auto findIn = [&](const std::string& lang) -> const char* {
-    for (const auto* table : {&kNativeTexts, &kNativeTexts2, &kNativeTexts3}) {
+    for (const auto* table : {&kNativeTexts, &kNativeTexts2, &kNativeTexts3, &kNativeTexts4}) {
       auto lit = table->find(lang);
       if (lit == table->end()) continue;
       auto kit = lit->second.find(key);

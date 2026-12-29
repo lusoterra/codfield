@@ -19,7 +19,7 @@
 
 namespace gf {
 
-enum class Screen { Home, Menu, Training, Battle, Settings };
+enum class Screen { Home, Menu, Training, Battle, Settings, Lobby, Duel, Queue };
 
 enum class Dialog {
   None,
@@ -31,6 +31,9 @@ enum class Dialog {
   Language,
   DeleteAccount,
   ImportAccount,
+  PrivateRoom,
+  RoomMods,
+  KickUser,
 };
 
 struct LaunchOptions {
@@ -85,6 +88,7 @@ class App {
   bool keyBackspace = false, keyEnter = false, keyEscape = false, keyDelete = false;
   bool keyPaste = false, keyCopy = false, keyCut = false, keySelectAll = false;
   bool keyLeft = false, keyRight = false, keyHome = false, keyEnd = false;
+  bool keyUp = false, keyDown = false;
   // Pointer cursor state, rebuilt every frame during drawing.
   bool hoverPointer = false;
   bool hoverTextCursor = false;
@@ -136,6 +140,42 @@ class App {
   std::string roomId;
   bool roomMember = false;
   bool joiningRoom = false;
+  // Private-room chat (messages doc per audience: "all" and "team<N>").
+  struct ChatEntry {
+    std::string userId, sender, text;
+    bool team = false;
+  };
+  std::vector<ChatEntry> chatLog;
+  std::vector<ChatEntry> chatQueue;
+  struct ChatCrossing { ChatEntry entry; double at = 0; };
+  std::vector<ChatCrossing> chatCrossing;
+  double chatNextSpawnAt = 0;
+  std::string chatDraft;
+  bool chatToTeam = false;
+  bool chatHidden = false;
+  bool chatLogOpen = false;
+  int chatWatchAll = 0, chatWatchTeam = 0;
+  double chatAllStartedAt = 0, chatTeamStartedAt = 0;
+  int chatTeamKey = -1;
+  std::string chatLastKey;
+  double lastRoomActivityMs = 0;
+  // Duel/queue state.
+  std::string duelMode;
+  int duelRating = -1, duelGames = -1;
+  bool duelRecordLoaded = false;
+  bool showRanking = false;
+  std::vector<std::pair<std::string, std::pair<int, int>>> rankingRows; // name -> (rank, score)
+  bool rankingLoaded = false;
+  double queueStartMs = 0;
+  // Lobby dialog state.
+  std::string pendingPrivateMode;
+  std::string privateCodeInput;
+  std::string privatePasswordInput;
+  std::string pendingJoinPassword;
+  bool tiebreakForLobby = false;
+  std::string kickUserId, kickUserName;
+  std::vector<std::string> roomModsOn;
+  ojson roomModsSettings = ojson::object();
   // Replay recording (live snapshots) and playback state.
   bool replayActive = false;
   bool replayOpen = false;
@@ -230,6 +270,13 @@ class App {
   void startUserCountWatch();
   void onRoomSnapshot(const ojson& doc);
   void onRoomWatchStatus(long status);
+  void startChatWatches();
+  void stopChatWatches();
+  void refreshChatAudience();
+  void onChatDoc(const ojson& doc, bool teamChannel);
+  bool sendChat();
+  void fetchDuelRecord();
+  void loadRanking();
 
   // Drawing.
   void draw();
@@ -242,6 +289,10 @@ class App {
   void drawDialogAbandon();
   void drawDialogDeleteAccount();
   void drawDialogImportAccount();
+  void drawDialogPrivateRoom();
+  void drawDialogRoomMods();
+  void drawDialogKickUser();
+  void drawChatOverlays();
   void drawDialogLanguage();
 };
 
@@ -255,6 +306,9 @@ void drawBible(App& app);
 void drawPrivacyPage(App& app);
 void drawCreditsPage(App& app);
 void drawReplaysPage(App& app);
+void drawLobby(App& app);
+void drawDuel(App& app);
+void drawQueue(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

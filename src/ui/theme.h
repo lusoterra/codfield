@@ -71,6 +71,7 @@ inline bool darkMode = false;
 inline Color bar = Color::hex(0x008f6f);     // top/bottom bar background
 inline Color barFace = Color::hex(0xeeffee); // bar button face background
 inline Color barText = Color::hex(0x008f6f); // bar button icon/label color
+inline Color barInk = Color::hex(0xeeffee);  // light text/icons directly on the bar
 void applyDarkMode(bool dark);
 
 Color teamGround(int team);

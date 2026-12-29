@@ -26,7 +26,7 @@ void applyDarkMode(bool dark) {
     coral = H(0xff6666); gold = H(0xeebb00); magenta = H(0xff3399); yellow = H(0xc5c500);
     mintLight = H(0xeeffee); magentaPale = H(0xffeeff); roseTint = H(0xeeaaaa); goldBorder = H(0xbbbb77);
     chatGreen = H(0xeeffbf); noteGreen = H(0xf4ffdd); dim = Color(0, 0, 0, 0.75f);
-    bar = brand; barFace = mint; barText = brand;
+    bar = brand; barFace = mint; barText = brand; barInk = mint;
     return;
   }
   // The dark-mode mod's CSS custom properties (its style.css), mapped onto
@@ -46,7 +46,7 @@ void applyDarkMode(bool dark) {
   coral = H(0xff6666); gold = H(0xedb94f); magenta = H(0xff3399); yellow = H(0xc5c500);
   mintLight = H(0x1a1f29); magentaPale = H(0xffeeff); roseTint = H(0xeeaaaa); goldBorder = H(0xffdc8f);
   chatGreen = H(0x12161d); noteGreen = H(0x1a1f29); dim = Color(4 / 255.f, 6 / 255.f, 10 / 255.f, 0.72f);
-  bar = H(0x141922); barFace = H(0x28303e); barText = H(0xe6e9ef);
+  bar = H(0x141922); barFace = H(0x28303e); barText = H(0xe6e9ef); barInk = H(0xe6e9ef);
 }
 
 Color teamGround(int team) {
