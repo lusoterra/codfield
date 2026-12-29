@@ -1,0 +1,9 @@
+/dogfield/
+/build/
+/.cache/
+*.o
+*.a
+*.so
+*.log
+*.ppm
+/build-asan/

@@ -1,0 +1,197 @@
+#pragma once
+#include <SDL3/SDL.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "app/battle.h"
+#include "audio/audio.h"
+#include "game/catalog.h"
+#include "gfx/image.h"
+#include "gfx/painter.h"
+#include "gfx/text.h"
+#include "gfx/vk.h"
+#include "net/client.h"
+#include "net/http.h"
+#include "platform.h"
+
+namespace gf {
+
+enum class Screen { Home, Menu, Training, Battle, Settings };
+
+enum class Dialog {
+  None,
+  Servers,
+  TrainingCount,
+  Tiebreak,
+  Abandon,
+  AddServer,
+  Language,
+};
+
+struct LaunchOptions {
+  std::string screenshot;
+  int frames = 0;
+  std::string serverOverride;
+  std::string nameOverride;
+  bool startTraining = false;
+  bool autoEnter = false;
+  int trainingPlayers = 0;
+  int exitAfterMs = 0;
+  std::string languageOverride;
+};
+
+class App {
+ public:
+  bool init(int argc, char** argv);
+  int run();
+  void close();
+
+  // Subsystems.
+  SDL_Window* window = nullptr;
+  VkRenderer vk;
+  TextEngine text;
+  Painter p;
+  ImageCache images;
+  Audio audio;
+  Network network;
+  ApiClient api;
+  GameData data;
+  Config config;
+  ServerEntry server;
+  LaunchOptions opts;
+  std::string assetsDir;
+
+  // Frame/timing.
+  uint64_t frameNow = 0;
+  double nowMs = 0;
+  int frameCount = 0;
+  uint64_t startMs = 0;
+  bool running = true;
+  int winPxW = 1280, winPxH = 800;
+  float frameScale = 1, frameOriginX = 0, frameOriginY = 0;
+
+  // Input (design coordinates).
+  float mx = 0, my = 0;
+  bool mouseDown = false;
+  bool mouseUpThisFrame = false;
+  bool mouseClicked = false; // mouseUp over the same widget? checked via widgets
+  bool rightUpThisFrame = false;
+  bool keyBackspace = false, keyEnter = false, keyEscape = false, keyDelete = false;
+  std::string textInput;
+  int uiLayer = 0; // 0 = screen, 1 = dialog; clicks only apply to the topmost layer
+
+  // Text editing.
+  std::string activeFieldId;
+  std::string* activeBuffer = nullptr;
+  size_t activeMaxLen = 64;
+  std::function<void()> activeSubmit;
+
+  // UI state.
+  Screen screen = Screen::Home;
+  Dialog dialog = Dialog::None;
+  std::string toast;
+  double toastUntil = 0;
+  std::string lastModsJson; // raw mods content currently applied
+  bool modsLoaded = false;
+
+  // Network state.
+  bool authReady = false;
+  bool authFailed = false;
+  std::string authError;
+  ojson userCount = ojson::object();
+  int userCountWatch = 0;
+  int roomWatch = 0;
+  std::string roomMode;
+  std::string roomId;
+  bool roomMember = false;
+  bool joiningRoom = false;
+  RoomState roomState;
+  bool roomHasGame = false;
+  std::unique_ptr<Battle> battle;
+
+  // Persisted-ish page state.
+  std::string nameInput;
+  std::string serverNameInput;
+  std::string serverUrlInput;
+  std::string addServerError;
+  bool hasPendingRestore = false;
+  bool pendingEnter = false;
+  bool autoStartPending = false;
+  bool autoTrainingStarted = false;
+  bool hasUpdatedAccount = false;
+  std::string lastSetupDump;
+  int lastVolume = 50;
+
+  // Helper/query methods.
+  bool interactive() const { return dialog == Dialog::None || uiLayer == 1; }
+  bool hover(const Rect& r) const;
+  bool pressed(const Rect& r) const;
+  bool clicked(const Rect& r) const;
+  bool takeClick(const Rect& r); // click consumed for the current layer
+  void play(const std::string& sound) { audio.play(sound); }
+  void saveConfig();
+  void showToast(const std::string& msg, double seconds = 3.0);
+  std::string tr(const std::string& group, const std::string& key) const { return data.text(group, key); }
+  std::string fmt(const std::string& tmpl, const std::string& name, const std::string& value) const { return data.fmt(tmpl, name, value); }
+  std::string currentUserName() const;
+  bool canGoBack() const;
+  void goBack();
+
+  // Navigation and flows.
+  void submitName(const std::string& name);
+  void chooseModeCard(const std::string& modeKey);
+  void enterRoom(const std::string& mode, const std::string& id);
+  void leaveRoom();
+  void sendRoomAction(const std::string& action, const ojson& payload = ojson::object(), bool activity = false,
+                      JsonCallback cb = nullptr);
+  void startTraining();
+  void resetGame();
+  void toggleSettings();
+  void openDialog(Dialog d);
+  void closeDialog();
+
+  // Servers.
+  void connectToServer(const ServerEntry& entry, bool persist);
+  void switchServer(const ServerEntry& entry);
+  void addServer(const std::string& name, const std::string& url);
+  void removeServer(const std::string& id);
+  void setLanguage(const std::string& lang);
+  std::vector<ServerEntry> servers() const { return allServers(config); }
+
+  // Network callbacks.
+  void onAuth(bool ok, const std::string& error);
+  void onUserCount(const ojson& doc);
+  void onRoomSnapshot(const ojson& doc);
+  void onRoomWatchStatus(long status);
+
+  // Drawing.
+  void draw();
+  void drawTopBar();
+  void drawBottomBar();
+  void drawDialogs();
+  void drawDialogServers();
+  void drawDialogTrainingCount();
+  void drawDialogTiebreak();
+  void drawDialogAbandon();
+  void drawDialogLanguage();
+};
+
+// Screens (implemented in ui/screens_*.cpp).
+void drawHome(App& app);
+void drawMenu(App& app);
+void drawTraining(App& app);
+void drawBattleScreen(App& app);
+void drawSettings(App& app);
+
+// Shared widgets (ui/widgets.cpp).
+void drawPressOverlay(App& app, const Rect& r, float radius);
+bool textField(App& app, const std::string& id, const Rect& r, std::string& value, size_t maxLen = 64,
+               float fontSize = 25, const Color& bg = Color::hex(0xeeffaa), const Color& edge = Color::hex(0x889955),
+               bool centered = false, bool shadowed = false);
+void drawPanel(App& app, const Rect& r, const Color& bg, float radius, float border, const Color& borderColor);
+void drawBackdropImage(App& app, const std::string& imagePath);
+
+} // namespace gf

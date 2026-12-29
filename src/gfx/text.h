@@ -1,0 +1,68 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "gfx/vk.h"
+
+typedef struct FT_FaceRec_* FT_Face;
+
+namespace gf {
+
+struct TextGlyph {
+  float x, y;      // top-left relative to text origin (origin = left, baseline)
+  float w, h;
+  float u0, v0, u1, v1;
+};
+
+// Owns FreeType/HarfBuzz/fontconfig state and a single-channel glyph atlas.
+class TextEngine {
+ public:
+  bool init(VkRenderer* vk, std::string* error);
+  void shutdown();
+
+  // Shapes and rasterizes text. Appends glyph quads to `out` (positions relative to pen at baseline).
+  // Returns the advance width in pixels.
+  float shape(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out);
+
+  float measure(std::string_view text, float size, bool bold);
+  float ascent(float size, bool bold);
+  float descent(float size, bool bold);
+  float lineHeight(float size, bool bold);
+
+  Texture atlasTexture() const { return atlas_; }
+  int atlasSize() const { return atlasSize_; }
+
+ private:
+  struct Face {
+    FT_Face ft = nullptr;
+    uint64_t id = 0;
+    std::string path;
+    int index = 0;
+  };
+  struct CachedGlyph {
+    int ax = 0, ay = 0, w = 0, h = 0;
+    float bearingX = 0, bearingY = 0, advance = 0;
+    bool empty = true;
+    bool rasterized = false;
+  };
+  int openFace(const std::string& path, int index);
+  int primaryFace(bool bold);
+  int faceForCodepoint(uint32_t cp, bool bold);
+
+  VkRenderer* vk_ = nullptr;
+  Texture atlas_ = kNoTexture;
+  int atlasSize_ = 4096;
+  int penX_ = 0, penY_ = 0, rowH_ = 0;
+  std::vector<Face> faces_;
+  std::unordered_map<std::string, int> faceIndex_;
+  std::unordered_map<uint64_t, int> cpFace_;
+  std::unordered_map<uint64_t, CachedGlyph> glyphs_;
+  int primary_[2] = {-1, -1};
+  bool hasPrimary_[2] = {false, false};
+  void* ftLib_ = nullptr;
+};
+
+} // namespace gf

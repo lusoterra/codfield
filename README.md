@@ -1,0 +1,74 @@
+# God Field native client
+
+A from-scratch C++ reimplementation of the God Field browser client. It talks to a custom
+Dogfield-compatible server over its HTTP/SSE API and draws the game with a custom Vulkan
+renderer (SDL3 + FreeType/HarfBuzz/fontconfig + libwebp + librsvg).
+
+Linux only for now. The desktop browser layout is used: the 1080x720 game frame is
+letterboxed and centered on the page-green background, exactly like the website.
+
+## Build
+
+Arch packages:
+
+```sh
+sudo pacman -S --needed cmake ninja sdl3 vulkan-headers vulkan-icd-loader glslc \
+  freetype2 harfbuzz fontconfig libwebp libcurl cairo librsvg nlohmann-json
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+ninja -C build
+```
+
+Then run `./build/godfield`. Assets are read from `assets/` next to the source tree
+(or `--assets DIR`, or `$GODFIELD_ASSETS`).
+
+## Servers
+
+The official godfield.net server is listed in the server selector but is not implemented
+yet (it uses Firebase and a different API). Add custom servers in the Server dialog on the
+Home/Settings screen, or edit the XDG config file:
+
+`$XDG_CONFIG_HOME/godfield-native/config.json` (default `~/.local/share` is not used for
+config; the usual default is `~/.config/godfield-native/config.json`):
+
+```json
+{
+  "servers": [
+    {"id": "my-server", "name": "My server", "url": "http://127.0.0.1:8787"}
+  ],
+  "selectedServer": "my-server",
+  "userName": "Prophet",
+  "volume": 50
+}
+```
+
+Accounts are created anonymously through `POST /api/auth`; the bearer token is kept per
+server in `$XDG_DATA_HOME/godfield-native/identities.json` (mode 0600). Nothing about a
+private server is compiled into the binary.
+
+Command line: `--server URL` forces a server for this run, `--name NAME`, `--lang CODE`,
+`--start-training` (connect, create a training room and start a battle against bots),
+`--screenshot FILE --frames N` for capture tests.
+
+## What works
+
+- Local custom server: anonymous auth, `/mods.json` (data-only mods: added cards, modes,
+  rules, locales), user counts, rooms and SSE watches with `reopen` handling.
+- Home, mode menu, training room (trainee count and Apocalypse pickers), settings,
+  language selection, server list, volume control, interface-mod toggles.
+- Training battles against server bots: dealing, event playback with the original timing,
+  card selection and combinations, targeting, commands, miracles, exchanges, offer
+  prompts, damage/stat/curse/guardian effects with sounds, defeat/victory and reset.
+- Data-only mods: cards, card patches, hidden cards, added modes, rules, texts and colors
+  from `/mods.json` and the room `setup`; client-code mods (`client.tsx`) are not run.
+
+## Not yet
+
+- Official server support.
+- Private rooms, lobbies, duel matchmaking, chat, records, Bible/reference pages.
+- Some rarer animations/effects and the hover card preview.
+- Touch/phone layouts.
+
+## Assets
+
+Art, audio and translations under `assets/` were copied from the Dogfield project for
+compatibility testing; they belong to their original authors.

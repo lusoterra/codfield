@@ -1,0 +1,646 @@
+#include "game/catalog.h"
+
+#include <algorithm>
+#include <cstdio>
+
+#include "util.h"
+
+namespace gf {
+
+static std::string jstr(const ojson& j, const char* key, const std::string& def = "") {
+  if (j.is_object() && j.contains(key) && j[key].is_string()) return j[key].get<std::string>();
+  return def;
+}
+static int jint(const ojson& j, const char* key, int def = 0) {
+  if (j.is_object() && j.contains(key) && j[key].is_number()) return j[key].get<int>();
+  return def;
+}
+static bool jbool(const ojson& j, const char* key, bool def = false) {
+  if (j.is_object() && j.contains(key) && j[key].is_boolean()) return j[key].get<bool>();
+  return def;
+}
+static std::vector<std::string> jstrs(const ojson& j, const char* key) {
+  std::vector<std::string> out;
+  if (j.is_object() && j.contains(key) && j[key].is_array()) {
+    for (auto& v : j[key]) if (v.is_string()) out.push_back(v.get<std::string>());
+  }
+  return out;
+}
+
+const std::vector<std::string>& GameData::allLanguageKeys() {
+  static const std::vector<std::string> keys = {"en", "es", "fr", "ja", "ko", "pt", "ru", "zh-hans", "zh-hant", "tr"};
+  return keys;
+}
+
+GameData::GameData() {
+  categories_ = {
+    {"trade", 0, ""}, {"weapons", 1, ""}, {"armor", 2, ""}, {"sundries", 3, ""},
+    {"miracles", 4, ""}, {"devils", 5, ""}, {"guardians", 6, ""}, {"phenomena", 7, ""},
+  };
+  elements_ = {
+    {"fire", 0, ""}, {"water", 1, ""}, {"wood", 2, ""}, {"stone", 3, ""}, {"light", 4, ""}, {"darkness", 5, ""},
+  };
+  curses_ = {
+    {"cold", 0, ""}, {"fever", 1, ""}, {"hell", 2, ""}, {"heaven", 3, ""},
+    {"fog", 4, ""}, {"flash", 5, ""}, {"dream", 6, ""}, {"darkcloud", 7, ""},
+  };
+  guardians_ = {
+    {"mars", 0, ""}, {"mercury", 1, ""}, {"jupiter", 2, ""}, {"saturn", 3, ""}, {"uranus", 4, ""},
+    {"pluto", 5, ""}, {"neptune", 6, ""}, {"venus", 7, ""}, {"earth", 8, ""}, {"moon", 9, ""},
+  };
+  const char* langs[] = {"en", "es", "fr", "ja", "ko", "pt", "ru", "zh-hans", "zh-hant", "tr"};
+  for (int i = 0; i < 10; i++) languages_.push_back({langs[i], i, langs[i]});
+  modes_ = {
+    {"training", 0, "training", "training", "", true, std::nullopt},
+    {"private", 1, "private", "private", "", true, std::nullopt},
+    {"duel", 2, "duel", "duel", "", true, std::nullopt},
+  };
+  setup_ = originalSetup("training");
+}
+
+Rules baseRules(const std::string& mode) {
+  Rules r;
+  if (mode == "duel") r.turnSeconds = 15;
+  return r;
+}
+
+Rules parseRules(const ojson& j, const Rules& fb) {
+  Rules r = fb;
+  if (!j.is_object()) return r;
+  auto geti = [&](const char* k, int& dst) { if (j.contains(k) && j[k].is_number()) dst = j[k].get<int>(); };
+  geti("startingHp", r.startingHp); geti("startingMp", r.startingMp); geti("startingCp", r.startingCp);
+  geti("maxHp", r.maxHp); geti("maxMp", r.maxMp); geti("maxCp", r.maxCp);
+  geti("initialItems", r.initialItems); geti("maxItems", r.maxItems);
+  geti("minPlayers", r.minPlayers); geti("maxPlayers", r.maxPlayers); geti("maxTeams", r.maxTeams);
+  geti("turnSeconds", r.turnSeconds); geti("animationPercent", r.animationPercent);
+  geti("maxChatLength", r.maxChatLength); geti("confusionTurns", r.confusionTurns);
+  geti("guardianLeavePercent", r.guardianLeavePercent); geti("guardianActionPercent", r.guardianActionPercent);
+  geti("diseaseWorsenPercent", r.diseaseWorsenPercent); geti("devilPercent", r.devilPercent);
+  geti("tearHealPercent", r.tearHealPercent); geti("broomItems", r.broomItems);
+  geti("soapMiracles", r.soapMiracles); geti("tricksterItems", r.tricksterItems);
+  geti("mpAttackMultiplier", r.mpAttackMultiplier); geti("doubleAttackStrikes", r.doubleAttackStrikes);
+  geti("counterMultiplier", r.counterMultiplier); geti("dyingAttack", r.dyingAttack); geti("dyingHitRate", r.dyingHitRate);
+  if (j.contains("tiebreakValues") && j["tiebreakValues"].is_array()) {
+    r.tiebreakValues.clear();
+    for (auto& v : j["tiebreakValues"]) if (v.is_number()) r.tiebreakValues.push_back(v.get<int>());
+  }
+  if (j.contains("diseases") && j["diseases"].is_array()) {
+    r.diseases.clear();
+    for (auto& d : j["diseases"]) {
+      if (d.is_object()) r.diseases.push_back({jstr(d, "id"), jint(d, "damage")});
+    }
+  }
+  return r;
+}
+
+RoomSetup parseRoomSetup(const ojson& j) {
+  RoomSetup s;
+  if (!j.is_object()) return s;
+  s.mods = jstrs(j, "mods");
+  if (j.contains("settings") && j["settings"].is_object()) s.settings = j["settings"];
+  s.rules = parseRules(j.contains("rules") ? j["rules"] : ojson(), Rules{});
+  if (j.contains("hiddenCards") && j["hiddenCards"].is_array()) s.hiddenCards = jstrs(j, "hiddenCards");
+  if (j.contains("patches") && j["patches"].is_array()) {
+    for (auto& p : j["patches"]) {
+      if (!p.is_object()) continue;
+      s.patches.push_back({jstr(p, "key"), p.contains("fields") ? p["fields"] : ojson::object()});
+    }
+  }
+  return s;
+}
+
+RoomSetup originalSetup(const std::string& mode) {
+  RoomSetup s;
+  s.rules = baseRules(mode);
+  return s;
+}
+
+RoomSetup GameData::setupForMode(const std::string& mode) const {
+  auto it = setups_.find(mode);
+  if (it != setups_.end()) return it->second;
+  std::string base = mode;
+  if (auto* m = this->mode(mode)) base = m->base;
+  return originalSetup(base);
+}
+
+bool GameData::loadBase(const std::string& assetsRoot, const std::string& language, std::string* error) {
+  assets_ = assetsRoot;
+  language_ = language;
+  std::string path = pathJoin(pathJoin(assetsRoot, "i18n"), language + ".json");
+  std::string raw = readFile(path);
+  if (raw.empty() && language != "en") raw = readFile(pathJoin(pathJoin(assetsRoot, "i18n"), "en.json"));
+  if (raw.empty()) {
+    if (error) *error = "cannot load translations from " + path;
+    return false;
+  }
+  try {
+    ojson j = ojson::parse(raw);
+    if (j.contains("items") && j["items"].is_array()) baseItems_ = j["items"];
+    if (j.contains("texts") && j["texts"].is_object()) baseTexts_ = j["texts"];
+  } catch (const std::exception& e) {
+    if (error) *error = std::string("bad translation file: ") + e.what();
+    return false;
+  }
+  computePlayerChoice();
+  rebuildBaseCatalog();
+  enterSetup(currentMode_, std::nullopt);
+  return true;
+}
+
+void GameData::rebuildBaseCatalog() {
+  baseCards_.clear();
+  auto setAbility = [&](ItemDef& c, const std::string& ability) {
+    auto it = abilities_.find(ability);
+    c.ability = (it != abilities_.end() && !it->second.base.empty()) ? it->second.base : ability;
+  };
+  auto categoryOf = [&](const std::string& key) -> const CategoryDef* {
+    for (auto& c : categories_) if (c.key == key) return &c;
+    return nullptr;
+  };
+  auto decodeRow = [&](const ojson& row, int id, const std::string& keyOverride) {
+    ItemDef c;
+    c.id = id;
+    std::string catKey = jstr(row, "category");
+    const CategoryDef* cat = categoryOf(catKey);
+    if (cat && !cat->base.empty()) { c.category = cat->base; c.group = cat->key; }
+    else c.category = cat ? cat->key : catKey;
+    c.name = jstr(row, "name");
+    c.imageName = jstr(row, "imageName");
+    c.key = keyOverride.empty() ? c.category + "/" + c.imageName : keyOverride;
+    c.element = jstr(row, "element");
+    c.atk = jint(row, "atk");
+    c.isPlusAtk = row.contains("isPlusAtk") && !row["isPlusAtk"].is_null() && !(row["isPlusAtk"].is_boolean() && !row["isPlusAtk"].get<bool>());
+    c.hitRate = jint(row, "hitRate");
+    c.def = jint(row, "def");
+    setAbility(c, jstr(row, "ability"));
+    c.abilityValue = jint(row, "abilityValue");
+    c.curse = jstr(row, "curse");
+    c.guardian = jstr(row, "guardian");
+    c.price = jint(row, "price");
+    c.cost = jint(row, "cost");
+    c.giftRate = jint(row, "giftRate");
+    c.appearanceRate = jint(row, "appearanceRate");
+    c.guardianAttackRate = row.contains("guardianAttackRate") ? jint(row, "guardianAttackRate") : jint(row, "guardianActionRate");
+    c.targeted = jbool(row, "targeted");
+    c.combinesWith = jstrs(row, "combinesWith");
+    c.defendsAgainst = jstrs(row, "defendsAgainst");
+    c.modes = jstrs(row, "modes");
+    baseCards_.push_back(c);
+  };
+  for (auto& row : baseItems_) {
+    if (row.is_object()) decodeRow(row, (int)baseCards_.size() + 1, "");
+  }
+  for (auto it = baseCardContent_.begin(); it != baseCardContent_.end(); ++it) {
+    if (!it.value().is_object()) continue;
+    const std::string& key = it.key();
+    std::string idPart = key;
+    size_t slash = key.find('/');
+    if (slash != std::string::npos) idPart = key.substr(slash + 1);
+    ojson fields = it.value();
+    // decodeItemModel applies defaults for missing name/imageName.
+    if (!fields.contains("name")) fields["name"] = idPart;
+    if (!fields.contains("imageName")) fields["imageName"] = idPart;
+    decodeRow(fields, (int)baseCards_.size() + 1, key);
+  }
+}
+
+void GameData::setMods(const ojson& modsJson) {
+  // Reset all mod-provided content.
+  mods_.clear(); locales_.clear(); setups_.clear(); abilities_.clear(); baseCardContent_ = ojson::object();
+  categories_.resize(8); curses_.resize(8); elements_.resize(6); guardians_.resize(10);
+  modes_.resize(3);
+  hasMods_ = false;
+  if (!modsJson.is_object()) {
+    computePlayerChoice();
+    rebuildBaseCatalog();
+    enterSetup(currentMode_, std::nullopt);
+    return;
+  }
+  hasMods_ = true;
+  if (modsJson.contains("mods") && modsJson["mods"].is_array()) {
+    for (auto& m : modsJson["mods"]) {
+      if (!m.is_object()) continue;
+      ModInfo info;
+      info.id = jstr(m, "id");
+      info.name = jstr(m, "name", info.id);
+      info.description = jstr(m, "description");
+      info.category = jstr(m, "category");
+      info.chosenBy = jstr(m, "chosenBy");
+      info.isDefault = jbool(m, "isDefault");
+      info.isListed = jbool(m, "isListed", true);
+      info.requiresMods = jstrs(m, "requires");
+      if (m.contains("settings") && m["settings"].is_object()) {
+        for (auto it = m["settings"].begin(); it != m["settings"].end(); ++it) {
+          ModSettingDef sd;
+          const ojson& sv = it.value();
+          if (!sv.is_object()) continue;
+          if (sv.contains("options") && sv["options"].is_array()) {
+            sd.type = ModSettingDef::Type::String;
+            for (auto& o : sv["options"]) if (o.is_string()) sd.options.push_back(o.get<std::string>());
+            sd.str = jstr(sv, "default");
+          } else if (sv.contains("default") && sv["default"].is_boolean()) {
+            sd.type = ModSettingDef::Type::Bool;
+            sd.boolean = sv["default"].get<bool>();
+          } else if (sv.contains("default") && sv["default"].is_string()) {
+            sd.type = ModSettingDef::Type::String;
+            sd.str = sv["default"].get<std::string>();
+          } else if (sv.contains("default") && sv["default"].is_number()) {
+            sd.type = ModSettingDef::Type::Number;
+            sd.number = sv["default"].get<double>();
+            if (sv.contains("min") && sv["min"].is_number()) sd.min = sv["min"].get<double>();
+            if (sv.contains("max") && sv["max"].is_number()) sd.max = sv["max"].get<double>();
+          }
+          info.settings.emplace_back(it.key(), sd);
+        }
+      }
+      mods_.push_back(info);
+    }
+  }
+  auto parseModeIndex = [](const std::string& base) { return base == "training" ? 0 : base == "private" ? 1 : base == "duel" ? 2 : 0; };
+  if (modsJson.contains("categories") && modsJson["categories"].is_object()) {
+    for (auto it = modsJson["categories"].begin(); it != modsJson["categories"].end(); ++it) {
+      std::string base = jstr(it.value(), "base");
+      int idx = 0;
+      for (auto& c : categories_) if (c.key == base) idx = c.index;
+      categories_.push_back({it.key(), idx, base});
+    }
+  }
+  if (modsJson.contains("curses") && modsJson["curses"].is_object()) {
+    for (auto it = modsJson["curses"].begin(); it != modsJson["curses"].end(); ++it) {
+      if (curse(it.key())) continue;
+      curses_.push_back({it.key(), (int)curses_.size(), jstr(it.value(), "color"), jbool(it.value(), "mild")});
+    }
+  }
+  if (modsJson.contains("elements") && modsJson["elements"].is_object()) {
+    for (auto it = modsJson["elements"].begin(); it != modsJson["elements"].end(); ++it) {
+      if (element(it.key())) continue;
+      ElementDef e;
+      e.key = it.key(); e.index = (int)elements_.size();
+      e.color = jstr(it.value(), "color");
+      if (it.value().is_object() && it.value().contains("defendedBy") && it.value()["defendedBy"].is_array()) {
+        e.hasDefendedBy = true;
+        e.defendedBy = jstrs(it.value(), "defendedBy");
+      }
+      e.defends = jstrs(it.value(), "defends");
+      elements_.push_back(e);
+    }
+  }
+  if (modsJson.contains("guardians") && modsJson["guardians"].is_object()) {
+    for (auto it = modsJson["guardians"].begin(); it != modsJson["guardians"].end(); ++it) {
+      if (guardian(it.key())) continue;
+      guardians_.push_back({it.key(), (int)guardians_.size(), jstr(it.value(), "color")});
+    }
+  }
+  if (modsJson.contains("abilities") && modsJson["abilities"].is_object()) {
+    for (auto it = modsJson["abilities"].begin(); it != modsJson["abilities"].end(); ++it) {
+      abilities_[it.key()] = AbilityDef{it.key(), jstr(it.value(), "base"), jbool(it.value(), "passive")};
+    }
+  }
+  if (modsJson.contains("modes") && modsJson["modes"].is_object()) {
+    for (auto it = modsJson["modes"].begin(); it != modsJson["modes"].end(); ++it) {
+      if (mode(it.key())) continue;
+      const ojson& m = it.value();
+      ModeInfo mi;
+      mi.key = it.key();
+      mi.base = jstr(m, "base", "training");
+      mi.index = parseModeIndex(mi.base);
+      mi.name = mi.key;
+      mi.modId = jstr(m, "mod");
+      mi.rated = true;
+      mi.waitSeconds = std::nullopt;
+      if (m.contains("matchmaking") && m["matchmaking"].is_object()) {
+        const ojson& mm = m["matchmaking"];
+        if (mm.contains("rated") && mm["rated"].is_boolean()) mi.rated = mm["rated"].get<bool>();
+        if (mm.contains("waitSeconds") && mm["waitSeconds"].is_number()) mi.waitSeconds = mm["waitSeconds"].get<int>();
+      }
+      modes_.push_back(mi);
+    }
+  }
+  if (modsJson.contains("setups") && modsJson["setups"].is_object()) {
+    for (auto it = modsJson["setups"].begin(); it != modsJson["setups"].end(); ++it) {
+      RoomSetup s = parseRoomSetup(it.value());
+      // Fill missing rule fields from the base mode.
+      std::string base = it.key();
+      if (auto* m = mode(it.key())) base = m->base;
+      s.rules = parseRules(it.value().contains("rules") ? it.value()["rules"] : ojson(), baseRules(base));
+      setups_[it.key()] = s;
+    }
+  }
+  if (modsJson.contains("cards") && modsJson["cards"].is_object()) baseCardContent_ = modsJson["cards"];
+  if (modsJson.contains("locales") && modsJson["locales"].is_object()) {
+    for (auto mit = modsJson["locales"].begin(); mit != modsJson["locales"].end(); ++mit) {
+      if (!mit.value().is_object()) continue;
+      for (auto lit = mit.value().begin(); lit != mit.value().end(); ++lit) {
+        locales_[mit.key()][lit.key()] = lit.value();
+      }
+    }
+  }
+  computePlayerChoice();
+  rebuildBaseCatalog();
+  enterSetup(currentMode_, std::nullopt);
+}
+
+const ModInfo* GameData::mod(const std::string& id) const {
+  for (auto& m : mods_) if (m.id == id) return &m;
+  return nullptr;
+}
+const ModeInfo* GameData::mode(const std::string& key) const {
+  for (auto& m : modes_) if (m.key == key) return &m;
+  return nullptr;
+}
+const CategoryDef* GameData::category(const std::string& key) const {
+  for (auto& c : categories_) if (c.key == key) return &c;
+  return nullptr;
+}
+const ElementDef* GameData::element(const std::string& key) const {
+  for (auto& e : elements_) if (e.key == key) return &e;
+  return nullptr;
+}
+const CurseDef* GameData::curse(const std::string& key) const {
+  for (auto& c : curses_) if (c.key == key) return &c;
+  return nullptr;
+}
+const GuardianDef* GameData::guardian(const std::string& key) const {
+  for (auto& g : guardians_) if (g.key == key) return &g;
+  return nullptr;
+}
+int GameData::categoryIndex(const std::string& key) const { auto* c = category(key); return c ? c->index : 0; }
+int GameData::elementIndex(const std::string& key) const { auto* e = element(key); return e ? e->index : 0; }
+int GameData::curseIndex(const std::string& key) const { auto* c = curse(key); return c ? c->index : 0; }
+int GameData::guardianIndex(const std::string& key) const { auto* g = guardian(key); return g ? g->index : 0; }
+
+bool GameData::settingAllowed(const ModSettingDef& s, const ojson& v) const {
+  if (!s.options.empty()) {
+    if (!v.is_string()) return false;
+    std::string x = v.get<std::string>();
+    return std::find(s.options.begin(), s.options.end(), x) != s.options.end();
+  }
+  if (s.type == ModSettingDef::Type::Number) {
+    if (!v.is_number_integer()) return false;
+    double x = v.get<double>();
+    return x >= s.min && x <= s.max;
+  }
+  if (s.type == ModSettingDef::Type::Bool) return v.is_boolean();
+  return v.is_string();
+}
+
+void GameData::computePlayerChoice() {
+  playerMods_.clear(); playerDefaults_.clear(); standardPlayerMods_.clear(); playerSettings_ = ojson::object();
+  for (auto& m : mods_) {
+    if (m.chosenBy != "player") continue;
+    standardPlayerMods_.insert(m.id);
+    if (m.isDefault) playerDefaults_.push_back(m.id);
+  }
+  const ojson* changes = (cfg_ && cfg_->hasPlayerMods) ? &cfg_->playerMods : nullptr;
+  for (auto& m : mods_) {
+    if (m.chosenBy != "player") continue;
+    bool def = m.isDefault;
+    bool on = def;
+    if (m.isListed && changes && changes->is_object() && changes->contains("mods") && (*changes)["mods"].is_object() &&
+        (*changes)["mods"].contains(m.id) && (*changes)["mods"][m.id].is_boolean()) {
+      on = (*changes)["mods"][m.id].get<bool>();
+    }
+    if (on) playerMods_.push_back(m.id);
+    ojson vals = ojson::object();
+    for (auto& [name, s] : m.settings) {
+      ojson val;
+      if (s.type == ModSettingDef::Type::Bool) val = s.boolean;
+      else if (s.type == ModSettingDef::Type::Number) val = s.number;
+      else val = s.str;
+      if (m.isListed && changes && changes->is_object() && changes->contains("settings") && (*changes)["settings"].is_object() &&
+          (*changes)["settings"].contains(m.id) && (*changes)["settings"][m.id].is_object() &&
+          (*changes)["settings"][m.id].contains(name) && settingAllowed(s, (*changes)["settings"][m.id][name])) {
+        val = (*changes)["settings"][m.id][name];
+      }
+      vals[name] = val;
+    }
+    playerSettings_[m.id] = vals;
+  }
+}
+
+void GameData::refreshPlayerChoice() {
+  computePlayerChoice();
+  applySetup();
+}
+
+bool GameData::isWanted(const std::string& id) const {
+  for (auto& x : playerMods_) if (x == id) return true;
+  auto* m = mod(id);
+  if (m && !m->isListed && m->chosenBy == "player") {
+    for (auto& other : mods_) {
+      for (auto& req : other.requiresMods) {
+        if (req == id && isWanted(other.id)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool GameData::isModOn(const std::string& id, const RoomSetup& setup) const {
+  return isModOnDepth(id, setup, 0);
+}
+
+bool GameData::isModOnDepth(const std::string& id, const RoomSetup& setup, int depth) const {
+  if (depth > 16) return false;
+  for (auto& m : setup.mods) if (m == id) return true;
+  if (!isWanted(id)) return false;
+  auto* m = mod(id);
+  if (!m) return false;
+  for (auto& req : m->requiresMods) if (!isModOnDepth(req, setup, depth + 1)) return false;
+  return true;
+}
+
+const ojson& GameData::modSettings(const std::string& id) const {
+  static const ojson empty = ojson::object();
+  if (playerSettings_.contains(id)) return playerSettings_[id];
+  if (setup_.settings.is_object() && setup_.settings.contains(id)) return setup_.settings[id];
+  return empty;
+}
+
+const std::vector<std::pair<std::string, ModSettingDef>>* GameData::modSettingsOf(const std::string& id) const {
+  auto* m = mod(id);
+  return m ? &m->settings : nullptr;
+}
+
+void GameData::applyTextLayer(const ojson& layer, std::map<std::string, std::map<std::string, std::string>>& out) const {
+  if (!layer.is_object()) return;
+  for (auto git = layer.begin(); git != layer.end(); ++git) {
+    if (!git.value().is_object()) continue;
+    auto& group = out[git.key()];
+    for (auto kit = git.value().begin(); kit != git.value().end(); ++kit) {
+      if (kit.value().is_string()) group[kit.key()] = kit.value().get<std::string>();
+    }
+  }
+}
+
+void GameData::buildTexts() {
+  texts_.clear();
+  auto applyLocales = [&](bool on) {
+    for (const std::string& lang : {std::string("en"), language_}) {
+      for (auto& m : mods_) {
+        if (!mod(m.id) || isModOn(m.id) != on) continue;
+        auto mit = locales_.find(m.id);
+        if (mit == locales_.end()) continue;
+        auto lit = mit->second.find(lang);
+        if (lit == mit->second.end()) continue;
+        applyTextLayer(lit->second, texts_);
+      }
+    }
+  };
+  applyLocales(false);
+  applyTextLayer(baseTexts_, texts_);
+  applyLocales(true);
+}
+
+void GameData::applySetup() {
+  catalog_ = baseCards_;
+  // Apply patches.
+  for (auto& patch : setup_.patches) {
+    ItemDef* card = nullptr;
+    for (auto& c : catalog_) if (c.key == patch.key) { card = &c; break; }
+    if (!card) continue;
+    card->key = patch.key;
+    const ojson& f = patch.fields;
+    if (!f.is_object()) continue;
+    auto setAbilityFn = [&](const std::string& ability) {
+      auto it = abilities_.find(ability);
+      card->ability = (it != abilities_.end() && !it->second.base.empty()) ? it->second.base : ability;
+    };
+    if (f.contains("name") && f["name"].is_string()) card->name = f["name"].get<std::string>();
+    if (f.contains("imageName") && f["imageName"].is_string()) card->imageName = f["imageName"].get<std::string>();
+    if (f.contains("category") && f["category"].is_string()) {
+      const CategoryDef* cat = category(f["category"].get<std::string>());
+      if (cat) {
+        if (!cat->base.empty()) { card->category = cat->base; card->group = cat->key; }
+        else { card->category = cat->key; card->group.clear(); }
+      }
+    }
+    if (f.contains("element")) card->element = f["element"].is_string() ? f["element"].get<std::string>() : "";
+    if (f.contains("atk")) card->atk = jint(f, "atk", card->atk);
+    if (f.contains("isPlusAtk")) card->isPlusAtk = !f["isPlusAtk"].is_null() && !(f["isPlusAtk"].is_boolean() && !f["isPlusAtk"].get<bool>());
+    if (f.contains("hitRate")) card->hitRate = jint(f, "hitRate", card->hitRate);
+    if (f.contains("def")) card->def = jint(f, "def", card->def);
+    if (f.contains("ability") && f["ability"].is_string()) setAbilityFn(f["ability"].get<std::string>());
+    if (f.contains("abilityValue")) card->abilityValue = jint(f, "abilityValue", card->abilityValue);
+    if (f.contains("curse")) card->curse = f["curse"].is_string() ? f["curse"].get<std::string>() : "";
+    if (f.contains("guardian")) card->guardian = f["guardian"].is_string() ? f["guardian"].get<std::string>() : "";
+    if (f.contains("price")) card->price = jint(f, "price", card->price);
+    if (f.contains("cost")) card->cost = jint(f, "cost", card->cost);
+    if (f.contains("giftRate")) card->giftRate = jint(f, "giftRate", card->giftRate);
+    if (f.contains("appearanceRate")) card->appearanceRate = jint(f, "appearanceRate", card->appearanceRate);
+    if (f.contains("guardianAttackRate")) card->guardianAttackRate = jint(f, "guardianAttackRate", card->guardianAttackRate);
+    else if (f.contains("guardianActionRate")) card->guardianAttackRate = jint(f, "guardianActionRate", card->guardianAttackRate);
+    if (f.contains("targeted")) card->targeted = jbool(f, "targeted");
+    if (f.contains("combinesWith")) card->combinesWith = jstrs(f, "combinesWith");
+    if (f.contains("defendsAgainst")) card->defendsAgainst = jstrs(f, "defendsAgainst");
+    if (f.contains("modes")) card->modes = jstrs(f, "modes");
+  }
+  // Card names from mod locales, English first then the selected language.
+  for (const std::string& lang : {std::string("en"), language_}) {
+    for (auto& m : mods_) {
+      if (!isModOn(m.id)) continue;
+      auto mit = locales_.find(m.id);
+      if (mit == locales_.end()) continue;
+      auto lit = mit->second.find(lang);
+      if (lit == mit->second.end()) continue;
+      if (!lit->second.is_object() || !lit->second.contains("cards") || !lit->second["cards"].is_object()) continue;
+      const ojson& cards = lit->second["cards"];
+      for (auto it = cards.begin(); it != cards.end(); ++it) {
+        if (!it.value().is_object() || !it.value().contains("name") || !it.value()["name"].is_string()) continue;
+        for (auto& c : catalog_) if (c.key == it.key()) { c.name = it.value()["name"].get<std::string>(); break; }
+      }
+    }
+  }
+  keyToIndex_.clear();
+  for (size_t i = 0; i < catalog_.size(); i++) keyToIndex_[catalog_[i].key] = (int)i;
+  buildTexts();
+}
+
+void GameData::enterSetup(const std::string& mode, const std::optional<RoomSetup>& setup) {
+  currentMode_ = mode.empty() ? "training" : mode;
+  setup_ = setup ? *setup : setupForMode(currentMode_);
+  applySetup();
+}
+
+const ItemDef& GameData::card(int modelId) const {
+  if (modelId < 1 || modelId > (int)catalog_.size()) {
+    static ItemDef unknown;
+    static bool init = false;
+    if (!init) { init = true; unknown.id = 0; unknown.name = "?"; unknown.category = "sundries"; unknown.imageName = "fake"; }
+    return unknown;
+  }
+  return catalog_[modelId - 1];
+}
+const ItemDef* GameData::cardOrNull(int modelId) const {
+  if (modelId < 1 || modelId > (int)catalog_.size()) return nullptr;
+  return &catalog_[modelId - 1];
+}
+const ItemDef* GameData::findCardByKey(const std::string& key) const {
+  auto it = keyToIndex_.find(key);
+  return it == keyToIndex_.end() ? nullptr : &catalog_[it->second];
+}
+
+std::string GameData::text(const std::string& group, const std::string& key) const {
+  auto git = texts_.find(group);
+  if (git == texts_.end()) return "";
+  auto kit = git->second.find(key);
+  return kit == git->second.end() ? "" : kit->second;
+}
+
+std::string GameData::fmt(const std::string& tmpl, const std::string& name, const std::string& value) const {
+  std::string needle = "{{" + name + "}}";
+  size_t pos = tmpl.find(needle);
+  if (pos == std::string::npos) return tmpl;
+  std::string out = tmpl;
+  out.replace(pos, needle.size(), value);
+  return out;
+}
+
+std::string GameData::attackSummary(int attack, int hitRate, bool isBonus) const {
+  if (isBonus) return fmt(game("plusAtk"), "atk", std::to_string(attack));
+  std::string damage = fmt(game("atk"), "atk", std::to_string(attack));
+  if (hitRate == 0) return damage;
+  return fmt(game("hitRate"), "hitRate", std::to_string(hitRate)) + damage;
+}
+
+std::string GameData::itemImagePath(const ItemDef& item) const {
+  if (!item.imageName.empty() && item.imageName[0] == '/') return item.imageName;
+  return "/images/items/" + item.shownCategory() + "/" + item.imageName + ".webp";
+}
+
+bool GameData::isModeShownByDefault(const std::string& key) const {
+  const ModeInfo* m = mode(key);
+  if (!m || m->modId.empty()) return true;
+  const ModInfo* mi = mod(m->modId);
+  return mi ? mi->isDefault : true;
+}
+
+bool GameData::modeCanHide(const std::string& key) const {
+  const ModeInfo* m = mode(key);
+  if (!m || m->modId.empty()) return false;
+  const ModInfo* mi = mod(m->modId);
+  return mi ? mi->isListed : false;
+}
+
+std::vector<std::string> GameData::menuModes() const {
+  std::vector<std::string> out;
+  for (auto& m : modes_) {
+    bool show;
+    if (modeCanHide(m.key)) {
+      bool hasOverride = cfg_ && cfg_->hasModes && cfg_->modes.is_object() && cfg_->modes.contains(m.key) && cfg_->modes[m.key].is_boolean();
+      show = hasOverride ? cfg_->modes[m.key].get<bool>() : isModeShownByDefault(m.key);
+    } else {
+      show = isModeShownByDefault(m.key);
+    }
+    if (show) out.push_back(m.key);
+  }
+  return out;
+}
+
+std::vector<std::string> GameData::playerModsForMenu() const {
+  std::vector<std::string> out;
+  for (auto& m : mods_) if (m.chosenBy == "player" && m.isListed) out.push_back(m.id);
+  return out;
+}
+
+} // namespace gf

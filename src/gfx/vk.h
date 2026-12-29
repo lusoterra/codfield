@@ -1,0 +1,151 @@
+#pragma once
+#include <SDL3/SDL.h>
+#include <vulkan/vulkan.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "util.h"
+
+namespace gf {
+
+using Texture = uint32_t;
+constexpr Texture kNoTexture = 0;
+
+struct Vertex {
+  float x, y;        // physical pixel position
+  float u, v;        // texture coords
+  float r, g, b, a;  // color
+  float lx, ly;      // local position relative to rect center (physical pixels)
+  float hx, hy;      // half size (physical pixels)
+  float mode;        // 0 texture, 1 rounded rect, 2 soft shadow
+  float radius;      // corner radius (physical)
+  float border;      // border width (physical), 0 = none
+  float softness;    // shadow softness
+  float r2, g2, b2, a2; // border / second color
+};
+static_assert(sizeof(Vertex) == 80, "vertex layout");
+
+struct DrawCmd {
+  Texture tex;
+  VkRect2D scissor;
+  uint32_t first;
+  uint32_t count;
+};
+
+class VkRenderer {
+ public:
+  bool init(SDL_Window* window, std::string* error);
+  void shutdown();
+  bool beginFrame(Color clear);
+  void endFrame();
+  void waitIdle();
+  void notifyResize();
+  bool recreateSwapchain();
+
+  VkExtent2D extent() const { return extent_; }
+  bool frameActive() const { return frameActive_; }
+  float dpiScale() const { return dpiScale_; }
+
+  Texture createTextureRGBA(const uint8_t* rgba, int w, int h);
+  Texture createGlyphAtlas(int size);
+  void updateTextureRGBA(Texture t, int x, int y, int w, int h, const uint8_t* rgba);
+  void updateTextureR8(Texture t, int x, int y, int w, int h, const uint8_t* data);
+  void destroyTexture(Texture t);
+  int textureWidth(Texture t) const;
+  int textureHeight(Texture t) const;
+
+  // Immediate geometry submission for the current frame.
+  void setScissor(const Rect& physical);
+  void draw(Texture tex, const Vertex* verts, size_t count);
+  void requestScreenshot(const std::string& path) { screenshotPath_ = path; }
+
+  std::string lastError;
+
+ private:
+  struct Tex {
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    int w = 0, h = 0;
+    bool r8 = false;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  };
+
+  bool createInstance();
+  bool pickDevice();
+  bool createDevice();
+  bool createSwapchain();
+  bool createFramebuffers();
+  bool createRenderPass();
+  bool createPipeline();
+  bool createCommandBuffers();
+  bool createSync();
+  uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props);
+  bool createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, VkBuffer& buf, VkDeviceMemory& mem);
+  bool uploadImage(VkImage image, int x, int y, int w, int h, const void* data, size_t bytesPerPixel, bool r8);
+  void transitionImage(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
+                       VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
+                       VkPipelineStageFlags dstStage);
+  struct PendingUpload {
+    Texture tex = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    std::vector<uint8_t> data;
+  };
+  void flushUploads();
+  Texture createTextureInternal(int w, int h, int bytesPerPixel, VkFormat format);
+  void queueUpload(Texture t, int x, int y, int w, int h, const void* data, size_t size);
+  std::vector<PendingUpload> uploads_;
+  VkBuffer staging_ = VK_NULL_HANDLE;
+  VkDeviceMemory stagingMem_ = VK_NULL_HANDLE;
+  VkDeviceSize stagingCap_ = 0;
+
+  SDL_Window* window_ = nullptr;
+  VkInstance instance_ = VK_NULL_HANDLE;
+  VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+  VkPhysicalDevice phys_ = VK_NULL_HANDLE;
+  VkDevice dev_ = VK_NULL_HANDLE;
+  VkQueue queue_ = VK_NULL_HANDLE;
+  uint32_t queueFamily_ = 0;
+  VkSurfaceFormatKHR surfaceFormat_{};
+  VkExtent2D extent_{};
+  VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
+  std::vector<VkImage> swapImages_;
+  std::vector<VkImageView> swapViews_;
+  std::vector<VkFramebuffer> framebuffers_;
+  VkRenderPass renderPass_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
+  VkPipeline pipeline_ = VK_NULL_HANDLE;
+  VkSampler sampler_ = VK_NULL_HANDLE;
+  VkDescriptorPool descPool_ = VK_NULL_HANDLE;
+  VkCommandPool cmdPool_ = VK_NULL_HANDLE;
+  std::vector<VkCommandBuffer> cmdBufs_;
+  VkSemaphore semImageAvailable_ = VK_NULL_HANDLE;
+  VkSemaphore semRenderFinished_ = VK_NULL_HANDLE;
+  VkFence fence_ = VK_NULL_HANDLE;
+  VkBuffer vbo_ = VK_NULL_HANDLE;
+  VkDeviceMemory vboMem_ = VK_NULL_HANDLE;
+  VkDeviceSize vboCap_ = 0;
+  VkBuffer readbackBuf_ = VK_NULL_HANDLE;
+  VkDeviceMemory readbackMem_ = VK_NULL_HANDLE;
+  VkDeviceSize readbackCap_ = 0;
+
+  uint32_t imageIndex_ = 0;
+  uint32_t frame_ = 0;
+  bool frameActive_ = false;
+  bool swapDirty_ = false;
+  float dpiScale_ = 1.0f;
+
+  std::vector<Tex> textures_;
+  std::vector<Vertex> frameVerts_;
+  std::vector<DrawCmd> frameCmds_;
+  VkRect2D currentScissor_{};
+  bool scissorSet_ = false;
+
+  std::string screenshotPath_;
+};
+
+} // namespace gf

@@ -1,0 +1,22 @@
+#pragma once
+#include <string>
+
+namespace gf {
+
+class Audio {
+ public:
+  bool init(const std::string& assetsRoot);
+  void shutdown();
+  void setVolume(int volume, bool muted);
+  void play(const std::string& name);
+  bool enabled() const { return enabled_; }
+
+ private:
+  void* engine_ = nullptr;
+  std::string root_;
+  int volume_ = 50;
+  bool muted_ = false;
+  bool enabled_ = false;
+};
+
+} // namespace gf

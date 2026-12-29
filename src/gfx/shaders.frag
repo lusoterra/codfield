@@ -1,0 +1,41 @@
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D tex;
+
+layout(location = 0) in vec2 uv;
+layout(location = 1) in vec4 color;
+layout(location = 2) in vec2 local;
+layout(location = 3) in vec2 halfSize;
+layout(location = 4) in vec4 params;
+layout(location = 5) in vec4 color2;
+
+layout(location = 0) out vec4 outColor;
+
+float sdRoundBox(vec2 p, vec2 b, float r) {
+  r = min(r, min(b.x, b.y));
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void main() {
+  if (params.x < 0.5) {
+    outColor = texture(tex, uv) * color;
+  } else if (params.x < 1.5) {
+    float d = sdRoundBox(local, halfSize, params.y);
+    float aa = max(fwidth(d), 0.0001);
+    float outer = 1.0 - smoothstep(-aa, aa, d);
+    vec3 rgb = color.rgb;
+    float alpha = color.a * outer;
+    if (params.z > 0.0) {
+      float inner = 1.0 - smoothstep(-aa, aa, d + params.z);
+      float t = clamp(inner / max(outer, 0.0001), 0.0, 1.0);
+      rgb = mix(color2.rgb, color.rgb, t);
+      alpha = mix(color2.a, color.a, t) * outer;
+    }
+    outColor = vec4(rgb, alpha);
+  } else {
+    float d = sdRoundBox(local, halfSize, params.y);
+    float s = max(params.w, 0.5);
+    float a = 1.0 - smoothstep(-s, s, d);
+    outColor = vec4(color.rgb, color.a * a);
+  }
+}

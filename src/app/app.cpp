@@ -1,0 +1,1038 @@
+#include "app/app.h"
+
+#include <algorithm>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <execinfo.h>
+#include <cstring>
+#include <unistd.h>
+
+#include "config.h"
+#include "ui/icons.h"
+#include "ui/theme.h"
+#include "util.h"
+
+namespace gf {
+
+static std::string argValue(int argc, char** argv, const char* name) {
+  for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], name)) return argv[i + 1];
+  return "";
+}
+static bool hasArg(int argc, char** argv, const char* name) {
+  for (int i = 1; i < argc; i++) if (!strcmp(argv[i], name)) return true;
+  return false;
+}
+
+bool App::init(int argc, char** argv) {
+  opts.screenshot = argValue(argc, argv, "--screenshot");
+  opts.serverOverride = argValue(argc, argv, "--server");
+  opts.nameOverride = argValue(argc, argv, "--name");
+  opts.languageOverride = argValue(argc, argv, "--lang");
+  opts.startTraining = hasArg(argc, argv, "--start-training");
+  opts.autoEnter = hasArg(argc, argv, "--auto-enter") || opts.startTraining;
+  {
+    std::string f = argValue(argc, argv, "--frames");
+    if (!f.empty()) opts.frames = std::atoi(f.c_str());
+  }
+  {
+    std::string f = argValue(argc, argv, "--exit-after-ms");
+    if (!f.empty()) opts.exitAfterMs = std::atoi(f.c_str());
+  }
+  {
+    std::string f = argValue(argc, argv, "--training-players");
+    if (!f.empty()) opts.trainingPlayers = std::atoi(f.c_str());
+  }
+
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
+    fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+    return false;
+  }
+  window = SDL_CreateWindow("God Field", 1280, 800, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  if (!window) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return false; }
+  SDL_SetWindowMinimumSize(window, 420, 320);
+  std::string err;
+  if (!vk.init(window, &err)) { fprintf(stderr, "vulkan: %s\n", err.c_str()); return false; }
+  if (!text.init(&vk, &err)) { fprintf(stderr, "text: %s\n", err.c_str()); return false; }
+  if (!p.init(&vk, &text, &err)) { fprintf(stderr, "painter: %s\n", err.c_str()); return false; }
+  assetsDir = resolveAssetsDir(argc, argv);
+  images.init(&vk, assetsDir);
+  audio.init(assetsDir);
+
+  config = loadConfig();
+  if (!opts.nameOverride.empty()) config.userName = opts.nameOverride;
+  nameInput = config.userName;
+  lastVolume = config.volume > 0 ? config.volume : 50;
+  data.setConfig(&config);
+  std::string lang = !opts.languageOverride.empty() ? opts.languageOverride : detectLanguage(config);
+  if (!data.loadBase(assetsDir, lang, &err)) { fprintf(stderr, "data: %s\n", err.c_str()); return false; }
+
+  network.init();
+  network.drain(); // no-op; initializes queue thread-safety
+
+  audio.setVolume(config.volume, config.muted);
+
+  ServerEntry initial = resolveServer(config);
+  if (!opts.serverOverride.empty()) {
+    std::string url = normalizeUrl(opts.serverOverride);
+    if (url == "official") initial = officialServer();
+    else initial = ServerEntry{url, url, url, false};
+  }
+  connectToServer(initial, false);
+
+  SDL_StartTextInput(window);
+  startMs = monotonicMs();
+  frameNow = startMs;
+  nowMs = 0;
+  return true;
+}
+
+void App::close() {
+  if (activeBuffer) activeBuffer = nullptr;
+  SDL_StopTextInput(window);
+  battle.reset();
+  if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
+  if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+  network.shutdown();
+  audio.shutdown();
+  vk.shutdown();
+  if (window) SDL_DestroyWindow(window);
+  window = nullptr;
+  SDL_Quit();
+}
+
+void App::saveConfig() { saveConfigFile(config); }
+
+void App::showToast(const std::string& msg, double seconds) {
+  toast = msg;
+  toastUntil = nowMs + seconds * 1000.0;
+}
+
+std::string App::currentUserName() const { return config.userName; }
+
+bool App::hover(const Rect& r) const {
+  if (!interactive() && uiLayer == 0) return false;
+  return contains(r, mx, my);
+}
+bool App::pressed(const Rect& r) const { return hover(r) && mouseDown; }
+bool App::clicked(const Rect& r) const {
+  if (!interactive()) return false;
+  return contains(r, mx, my) && mouseUpThisFrame;
+}
+bool App::takeClick(const Rect& r) { return clicked(r); }
+
+void App::openDialog(Dialog d) { dialog = d; }
+void App::closeDialog() {
+  dialog = Dialog::None;
+  activeFieldId.clear();
+  activeBuffer = nullptr;
+  activeSubmit = nullptr;
+}
+
+bool App::canGoBack() const {
+  return !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
+}
+
+void App::goBack() {
+  play("click");
+  if (dialog != Dialog::None) { closeDialog(); return; }
+  if (activeBuffer) { activeFieldId.clear(); activeBuffer = nullptr; activeSubmit = nullptr; }
+  if (screen == Screen::Battle) {
+    if (battle && battle->canAbandon()) openDialog(Dialog::Abandon);
+    else leaveRoom();
+    return;
+  }
+  if (screen == Screen::Training) { leaveRoom(); return; }
+  if (screen == Screen::Settings) { toggleSettings(); return; }
+  if (screen == Screen::Menu) { screen = Screen::Home; return; }
+}
+
+void App::submitName(const std::string& rawName) {
+  std::string name = trim(rawName);
+  // Shorten by display width (18 columns; wide characters count double).
+  {
+    auto chars = splitUtf8(name);
+    while (!chars.empty() && textWidthUnits([&] {
+      std::string s;
+      for (auto& c : chars) s += c;
+      return s;
+    }()) > 18) chars.pop_back();
+    name.clear();
+    for (auto& c : chars) name += c;
+  }
+  bool changed = name != config.userName;
+  config.userName = name;
+  nameInput = name;
+  if (changed) {
+    config.lastMode.clear();
+    config.lastRoomId.clear();
+    config.lastGameUpdatedAt = 0;
+  }
+  saveConfig();
+  if (name.empty()) return;
+  if (!authReady) {
+    if (authFailed) showToast(authError == "official" ? "Official server support is not ready yet. Add a custom server in Server." : ("Sign-in failed: " + authError), 4.0);
+    else { pendingEnter = true; showToast("Connecting...", 2.0); }
+    return;
+  }
+  pendingEnter = false;
+  screen = Screen::Menu;
+  activeFieldId.clear();
+  activeBuffer = nullptr;
+  activeSubmit = nullptr;
+  if (!hasUpdatedAccount) {
+    hasUpdatedAccount = true;
+    api.callFunction("update-account", ojson::object(), [](bool, const ojson&, const std::string&) {});
+  }
+  data.enterSetup("training", std::nullopt);
+  if (opts.startTraining) {
+    autoStartPending = true;
+    chooseModeCard("training");
+  }
+}
+
+void App::toggleSettings() {
+  play("click");
+  if (screen == Screen::Settings) screen = config.userName.empty() ? Screen::Home : Screen::Menu;
+  else screen = Screen::Settings;
+  activeFieldId.clear();
+  activeBuffer = nullptr;
+  activeSubmit = nullptr;
+}
+
+// ---------------------------------------------------------------- network
+
+void App::connectToServer(const ServerEntry& entry, bool persist) {
+  if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
+  if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+  battle.reset();
+  roomHasGame = false;
+  roomMember = false;
+  joiningRoom = false;
+  roomState = RoomState{};
+  roomMode.clear();
+  roomId.clear();
+  lastSetupDump.clear();
+  server = entry;
+  server.url = normalizeUrl(server.url);
+  if (persist) {
+    config.selectedServer = server.official ? "official" : server.id;
+    saveConfig();
+  }
+  authReady = false;
+  authFailed = false;
+  authError.clear();
+  modsLoaded = false;
+  lastModsJson.clear();
+  userCount = ojson::object();
+  hasUpdatedAccount = false;
+  autoTrainingStarted = false;
+  data.setMods(ojson());
+  if (screen == Screen::Training || screen == Screen::Battle) screen = Screen::Menu;
+  api.configure(&network, server);
+  if (server.official) {
+    // The official service is a Firebase backend; unsupported custom endpoint for now.
+    onAuth(false, "official");
+    return;
+  }
+  api.fetchMods([this](int status, const std::string& body, const std::string&) {
+    if (status == 200) {
+      try {
+        ojson j = ojson::parse(body);
+        lastModsJson = body;
+        data.setMods(j);
+        modsLoaded = true;
+      } catch (...) {}
+    } else {
+      data.setMods(ojson());
+      modsLoaded = true;
+    }
+  });
+  api.ensureAuth([this](bool ok, const std::string& error) { onAuth(ok, error); });
+}
+
+void App::onAuth(bool ok, const std::string& error) {
+  if (!ok) {
+    authFailed = true;
+    authReady = false;
+    authError = error;
+    if (error == "official") showToast("Official server is not supported yet. Add a custom server.", 4.0);
+    else showToast("Sign-in failed: " + error, 4.0);
+    return;
+  }
+  authFailed = false;
+  authReady = true;
+  authError.clear();
+  if (userCountWatch) api.unwatch(userCountWatch);
+  userCountWatch = api.watchDoc("status/user_count", [this](const ojson& doc) { onUserCount(doc); });
+  if (pendingEnter && !config.userName.empty()) {
+    pendingEnter = false;
+    submitName(config.userName);
+  } else if (opts.autoEnter && !config.userName.empty() && screen == Screen::Home) {
+    submitName(config.userName);
+  }
+}
+
+void App::onUserCount(const ojson& doc) {
+  if (doc.is_object()) userCount = doc;
+}
+
+void App::switchServer(const ServerEntry& entry) {
+  closeDialog();
+  connectToServer(entry, true);
+  screen = Screen::Home;
+  showToast("Server: " + entry.name, 2.0);
+}
+
+void App::addServer(const std::string& rawName, const std::string& rawUrl) {
+  std::string url = normalizeUrl(rawUrl);
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+    addServerError = "URL must start with http:// or https://";
+    return;
+  }
+  std::string name = trim(rawName);
+  if (name.empty()) name = url;
+  // Update an existing entry with the same URL, otherwise append.
+  bool found = false;
+  for (auto& s : config.servers) {
+    if (s.url == url) { s.name = name; found = true; break; }
+  }
+  if (!found) {
+    ServerEntry e;
+    e.url = url;
+    e.name = name;
+    e.id = "srv-" + std::to_string(std::hash<std::string>{}(url));
+    if (e.id == "official") e.id = "srv-official";
+    config.servers.push_back(e);
+  }
+  saveConfig();
+  addServerError.clear();
+  serverNameInput.clear();
+  serverUrlInput.clear();
+  dialog = Dialog::Servers;
+}
+
+void App::removeServer(const std::string& id) {
+  for (auto it = config.servers.begin(); it != config.servers.end(); ++it) {
+    if (it->id == id) { config.servers.erase(it); break; }
+  }
+  if (config.selectedServer == id) config.selectedServer = "official";
+  saveConfig();
+  if (server.id == id) connectToServer(officialServer(), false);
+}
+
+void App::setLanguage(const std::string& lang) {
+  config.language = lang;
+  saveConfig();
+  std::string err;
+  data.loadBase(assetsDir, lang, &err);
+  if (!lastModsJson.empty()) {
+    try { data.setMods(ojson::parse(lastModsJson)); } catch (...) { data.setMods(ojson()); }
+  } else {
+    data.setMods(ojson());
+  }
+  // Refresh the name of the current mode setup.
+  if (!roomId.empty()) data.enterSetup(roomMode, std::nullopt);
+  closeDialog();
+}
+
+// ---------------------------------------------------------------- room / training
+
+void App::chooseModeCard(const std::string& modeKey) {
+  const ModeInfo* m = data.mode(modeKey);
+  if (!m) return;
+  if (!authReady) {
+    if (authFailed) showToast(authError == "official" ? "Official server is not supported yet." : ("Sign-in failed: " + authError), 4.0);
+    else showToast("Connecting...", 2.0);
+    return;
+  }
+  if (m->base != "training") {
+    showToast("This mode is not available in the native client yet.", 3.0);
+    return;
+  }
+  ojson payload = ojson::object();
+  payload["mode"] = modeKey;
+  payload["userName"] = config.userName;
+  api.callFunction("create-room", payload, [this, modeKey](bool ok, const ojson& res, const std::string& err) {
+    if (!ok) { showToast("Creating the room failed: " + err, 4.0); return; }
+    std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
+    if (rid.empty()) { showToast("The server did not return a room id.", 3.0); return; }
+    enterRoom(modeKey, rid);
+  });
+}
+
+void App::enterRoom(const std::string& mode, const std::string& id) {
+  roomMode = mode;
+  roomId = id;
+  roomMember = false;
+  joiningRoom = false;
+  roomHasGame = false;
+  roomState = RoomState{};
+  lastSetupDump.clear();
+  battle.reset();
+  activeFieldId.clear();
+  activeBuffer = nullptr;
+  activeSubmit = nullptr;
+  if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+  data.enterSetup(mode, std::nullopt);
+  const ModeInfo* mi = data.mode(mode);
+  screen = (mi && mi->isQueue()) ? Screen::Menu : Screen::Training;
+  autoTrainingStarted = false;
+  std::string path = "modes/" + mode + "/rooms/" + id;
+  roomWatch = api.watchDoc(path, [this](const ojson& doc) { onRoomSnapshot(doc); },
+                           [this](long status) { onRoomWatchStatus(status); });
+}
+
+void App::sendRoomAction(const std::string& action, const ojson& payload, bool activity, JsonCallback cb) {
+  ojson p = payload.is_object() ? payload : ojson::object();
+  p["mode"] = roomMode;
+  p["roomId"] = roomId;
+  api.callFunction(action, p, [this, cb](bool ok, const ojson& res, const std::string& err) {
+    if (!ok && cb) cb(false, res, err);
+    else if (cb) cb(true, res, err);
+  });
+}
+
+void App::leaveRoom() {
+  if (roomId.empty()) { screen = Screen::Menu; return; }
+  if (roomMember && !roomMode.empty()) {
+    ojson p = ojson::object();
+    p["mode"] = roomMode;
+    p["roomId"] = roomId;
+    api.callFunction("leave-room", p, [](bool, const ojson&, const std::string&) {});
+  }
+  if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+  battle.reset();
+  roomHasGame = false;
+  roomMember = false;
+  joiningRoom = false;
+  roomMode.clear();
+  roomId.clear();
+  lastSetupDump.clear();
+  data.enterSetup("training", std::nullopt);
+  screen = Screen::Menu;
+}
+
+void App::startTraining() {
+  if (roomId.empty()) return;
+  const Rules& r = data.rules();
+  int count = config.trainingPlayerCount ? config.trainingPlayerCount : r.minPlayers;
+  count = std::clamp(count, r.minPlayers, r.maxPlayers);
+  ojson p = ojson::object();
+  p["lang"] = data.language();
+  p["playerCount"] = count;
+  if (config.trainingTiebreakGF >= 0) {
+    if (std::find(r.tiebreakValues.begin(), r.tiebreakValues.end(), config.trainingTiebreakGF) != r.tiebreakValues.end())
+      p["gf"] = config.trainingTiebreakGF;
+  }
+  play("click");
+  sendRoomAction("start-game", p);
+}
+
+void App::resetGame() {
+  play("click");
+  sendRoomAction("reset-game", ojson::object(), false, [this](bool ok, const ojson&, const std::string&) {
+    if (ok) { battle.reset(); roomHasGame = false; }
+  });
+}
+
+void App::onRoomWatchStatus(long status) {
+  if (status == 403 || status == 404) {
+    if (!roomId.empty()) {
+      if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+      battle.reset();
+      roomHasGame = false;
+      roomMember = false;
+      roomId.clear();
+      roomMode.clear();
+      data.enterSetup("training", std::nullopt);
+      screen = Screen::Menu;
+      showToast(status == 403 ? "You are no longer in this room." : "The room no longer exists.", 3.0);
+    }
+  }
+}
+
+void App::onRoomSnapshot(const ojson& doc) {
+  if (roomId.empty()) return;
+  if (doc.is_null() || !doc.is_object()) {
+    if (roomWatch) { api.unwatch(roomWatch); roomWatch = 0; }
+    battle.reset();
+    roomHasGame = false;
+    roomMember = false;
+    roomId.clear();
+    roomMode.clear();
+    data.enterSetup("training", std::nullopt);
+    screen = Screen::Menu;
+    return;
+  }
+  // Setup (mods and rules) can change between battles.
+  std::string dump = doc.contains("setup") ? doc["setup"].dump() : "";
+  if (doc.contains("setup") && doc["setup"].is_object()) {
+    if (dump != lastSetupDump) {
+      lastSetupDump = dump;
+      data.enterSetup(roomMode, parseRoomSetup(doc["setup"]));
+    }
+  } else if (!lastSetupDump.empty() || lastSetupDump.empty()) {
+    if (lastSetupDump != "<default>") {
+      lastSetupDump = "<default>";
+      data.enterSetup(roomMode, std::nullopt);
+    }
+  }
+  roomState = decodeRoomState(doc);
+  std::string selfUid = api.identity().uid;
+  bool member = false;
+  for (auto& u : roomState.users) if (u.id == selfUid) { member = true; break; }
+  if (!member) {
+    if (!joiningRoom && !config.userName.empty()) {
+      joiningRoom = true;
+      roomMember = false;
+      ojson p = ojson::object();
+      p["mode"] = roomMode;
+      p["roomId"] = roomId;
+      p["userName"] = config.userName;
+      api.callFunction("join-room", p, [this](bool ok, const ojson&, const std::string& err) {
+        joiningRoom = false;
+        if (!ok) showToast("Joining the room failed: " + err, 4.0);
+      });
+    }
+    return;
+  }
+  roomMember = true;
+  joiningRoom = false;
+
+  if (roomState.game) {
+    const GameState& g = *roomState.game;
+    if (!battle) {
+      battle = std::make_unique<Battle>(*this, g, api.identity().uid, roomMode);
+      roomHasGame = true;
+      screen = Screen::Battle;
+    } else {
+      battle->receive(g);
+      roomHasGame = true;
+      screen = Screen::Battle;
+    }
+    config.lastMode = roomMode;
+    config.lastRoomId = roomId;
+    config.lastGameUpdatedAt = nowMs;
+  } else {
+    if (battle) battle.reset();
+    roomHasGame = false;
+    if (screen == Screen::Battle) screen = Screen::Training;
+    if (screen == Screen::Training && autoStartPending && !autoTrainingStarted && opts.startTraining) {
+      autoTrainingStarted = true;
+      autoStartPending = false;
+      if (opts.trainingPlayers > 0) {
+        config.trainingPlayerCount = opts.trainingPlayers;
+        saveConfig();
+      }
+      startTraining();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- dialogs
+
+void App::drawDialogTrainingCount() {
+  const Rules& r = data.rules();
+  float w = 480, h = 380;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::lavender, 20);
+  p.text(data.text("training", "players"), x, y + 25, 50, true, theme::brandBlue, 60, Align::Center, w);
+  int minP = r.minPlayers, maxP = std::min(r.maxPlayers, 16);
+  int cols = 3;
+  float cellW = 140, cellH = 70, gapX = 10, gapY = 20;
+  float gridW = cols * cellW + (cols - 1) * gapX;
+  float gx = x + (w - gridW) / 2;
+  float gy = y + 25 + 60 + 15;
+  int idx = 0;
+  for (int count = minP; count <= maxP; count++, idx++) {
+    int row = idx / cols, col = idx % cols;
+    if (idx == 0) col = (count - 1) % 3;
+    Rect br{gx + col * (cellW + gapX), gy + row * (cellH + gapY), cellW, cellH};
+    if (br.y + br.h > y + h - 10) break;
+    p.rect(br.x, br.y, br.w, br.h, theme::brandBlue, 10);
+    p.text(std::to_string(count), br.x, br.y, 50, true, theme::lavender, 70, Align::Center, br.w, true);
+    drawPressOverlay(*this, br, 10);
+    if (clicked(br)) {
+      play("click");
+      config.trainingPlayerCount = (count == minP) ? 0 : count;
+      saveConfig();
+      closeDialog();
+      return;
+    }
+  }
+  // Clicking outside closes.
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogTiebreak() {
+  const Rules& r = data.rules();
+  int n = (int)r.tiebreakValues.size() + 1;
+  int rows = (n + (n % 2 == 0 ? 0 : 1)) / 2; // approximate grid rows with spanning first/last
+  // The browser layout: 2 columns 200px, gap 20px; first spans both when even, last always spans both.
+  std::vector<std::pair<int, std::pair<int, int>>> layout; // {value or -1, {col, span}}
+  int row = 0, col = 0;
+  if (n % 2 == 0) { layout.push_back({0, {0, 2}}); col = 0; row = 1; }
+  for (int i = 0; i < (int)r.tiebreakValues.size(); i++) {
+    int remainingIncludingNone = (int)r.tiebreakValues.size() - i + 1;
+    if (remainingIncludingNone == 1) { layout.push_back({r.tiebreakValues[i], {0, 2}}); row++; break; }
+    layout.push_back({r.tiebreakValues[i], {col, 1}});
+    col++;
+    if (col == 2) { col = 0; row++; }
+  }
+  layout.push_back({-1, {0, 2}});
+  rows = 0;
+  for (auto& l : layout) rows = std::max(rows, l.second.second == 2 ? rows + 1 : rows + 1);
+  // Compute actual row count from items:
+  int totalRows = 0, c = 0;
+  for (auto& l : layout) { if (c == 0) totalRows++; c += l.second.second; if (c >= 2) c = 0; }
+
+  float w = 480, h = 380;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::brand, 20, 2, theme::mint);
+  p.text(data.text("private", "tiebreak"), x, y + 23, 40, true, theme::mint, 50, Align::Center, w);
+  float gw = 2 * 200 + 20;
+  float gx = x + (w - gw) / 2;
+  float gy = y + 23 + 50 + 15;
+  int curRow = 0, curCol = 0;
+  for (auto& l : layout) {
+    int span = l.second.second;
+    float bx = gx + curCol * 220;
+    float by = gy + curRow * 70;
+    float bw = span == 2 ? 420 : 200;
+    Rect br{bx, by, bw, 50};
+    bool none = l.first < 0;
+    if (none) {
+      p.rect(br.x, br.y, br.w, br.h, theme::brand, 25, 2, theme::mint);
+      p.text(data.text("private", "tiebreakNone"), br.x, br.y, 35, false, theme::mint, 50, Align::Center, br.w, true);
+    } else {
+      p.rect(br.x, br.y, br.w, br.h, theme::mint, 25);
+      float tx = br.x + (br.w - 120) / 2;
+      std::string val = std::to_string(l.first);
+      // "G.F." + bold pink-light value, centred as a group.
+      float gfW = p.measure("G.F.", 35, true) + p.measure(val, 35, true);
+      float gx0 = br.x + (br.w - gfW) / 2;
+      p.text("G.F.", gx0, br.y, 35, true, theme::orangeDark, 50);
+      p.text(val, gx0 + p.measure("G.F.", 35, true), br.y, 35, true, theme::pinkLight, 50);
+      (void)tx; (void)val;
+    }
+    drawPressOverlay(*this, br, 25);
+    if (clicked(br)) {
+      play("click");
+      config.trainingTiebreakGF = l.first;
+      saveConfig();
+      closeDialog();
+      return;
+    }
+    curCol += span;
+    if (curCol >= 2) { curCol = 0; curRow++; }
+  }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogAbandon() {
+  float w = 480, h = 300;
+  float x = (1080 - w) / 2, y = 30 + (660 - 300) / 2;
+  p.rect(x, y, w, h, theme::roseWhisper, 20);
+  Rect br{x + 20, y + 100, 440, 100};
+  p.rect(br.x, br.y, br.w, br.h, theme::red, 20, 2, theme::cream);
+  p.text(data.game("abandon"), br.x, br.y, 60, true, theme::roseWhisper, 100, Align::Center, br.w, true);
+  drawPressOverlay(*this, br, 20);
+  if (clicked(br)) {
+    closeDialog();
+    leaveRoom();
+  }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogServers() {
+  float w = 760;
+  float x = (1080 - w) / 2, y = 30 + 60;
+  float listH = 46 * (float)(1 + config.servers.size());
+  float h = 70 + listH + 150;
+  (void)h;
+  // Background panel.
+  p.rect(x, y, w, 520, theme::mint, 20, 2, theme::brand);
+  p.text("Server", x, y + 16, 44, true, theme::brand, 58, Align::Center, w);
+  auto entries = servers();
+  float cy = y + 84;
+  for (auto& e : entries) {
+    Rect row{x + 30, cy, w - 60, 48};
+    bool current = e.id == server.id || (e.url == server.url && !server.official && e.official == server.official);
+    p.rect(row.x, row.y, row.w, row.h, current ? theme::brandBlue : theme::brand, 10);
+    p.text(e.name + (e.official ? "" : "  -  " + e.url), row.x + 14, row.y, 26, true, current ? theme::cream : theme::mint, 48, Align::Left, row.w - 120, true);
+    if (!e.official) {
+      Rect del{row.x + row.w - 96, row.y + 8, 84, 32};
+      p.rect(del.x, del.y, del.w, del.h, theme::red, 8);
+      p.text("Remove", del.x, del.y, 20, true, theme::mint, 32, Align::Center, del.w, true);
+      drawPressOverlay(*this, del, 8);
+      if (clicked(del)) {
+        play("click");
+        std::string id = e.id;
+        removeServer(id);
+        return;
+      }
+    }
+    if (e.official) {
+      Rect tag{row.x + row.w - 90, row.y + 8, 76, 32};
+      p.rect(tag.x, tag.y, tag.w, tag.h, theme::lavender, 8);
+      p.text("Built in", tag.x, tag.y, 18, false, theme::brandBlue, 32, Align::Center, tag.w, true);
+    }
+    // Clicking the row switches to that server.
+    Rect clickRow{row.x, row.y, row.w - (e.official ? 100 : 106), row.h};
+    drawPressOverlay(*this, clickRow, 10);
+    if (clicked(clickRow)) {
+      play("click");
+      switchServer(e);
+      return;
+    }
+    cy += 52;
+  }
+  // Add-server form.
+  float fy = cy + 14;
+  p.text("Add a server", x + 30, fy, 26, true, theme::brand, 34);
+  Rect nf{x + 30, fy + 38, 220, 34};
+  Rect uf{x + 260, fy + 38, w - 290 - 130, 34};
+  p.rect(nf.x, nf.y, nf.w, nf.h, theme::lavender, 5);
+  textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive);
+  textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive);
+  if (activeFieldId == "srv.name" || activeFieldId == "srv.url") {
+    activeSubmit = [this]() {
+      addServer(serverNameInput, serverUrlInput);
+      activeFieldId.clear();
+      activeBuffer = nullptr;
+    };
+  }
+  Rect add{uf.x + uf.w + 10, uf.y, 120, 34};
+  p.rect(add.x, add.y, add.w, add.h, theme::brandBlue, 8);
+  p.text("Add", add.x, add.y, 24, true, theme::mint, 34, Align::Center, add.w);
+  drawPressOverlay(*this, add, 8);
+  if (clicked(add)) {
+    addServer(serverNameInput, serverUrlInput);
+    return;
+  }
+  if (!addServerError.empty()) p.text(addServerError, x + 30, fy + 78, 20, false, theme::red, 26);
+  Rect close{x + w / 2 - 70, y + 520 - 46, 140, 32};
+  p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
+  p.text("Close", close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
+  drawPressOverlay(*this, close, 8);
+  if (clicked(close)) { play("click"); closeDialog(); return; }
+  if (mouseUpThisFrame && uiLayer == 1 && !contains(Rect{x, y, w, 520}, mx, my)) closeDialog();
+}
+
+void App::drawDialogLanguage() {
+  float w = 560, h = 430;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text(data.text("settings", "language"), x, y + 16, 40, true, theme::brand, 54, Align::Center, w);
+  auto keys = GameData::allLanguageKeys();
+  float cellW = 250, cellH = 48;
+  for (size_t i = 0; i < keys.size(); i++) {
+    int col = (int)i % 2, row = (int)i / 2;
+    Rect br{x + 20 + col * (cellW + 20), y + 78 + row * (cellH + 8), cellW, cellH};
+    bool cur = keys[i] == data.language();
+    p.rect(br.x, br.y, br.w, br.h, cur ? theme::brandBlue : theme::brand, 10);
+    std::string label = data.text("langNames", keys[i]);
+    if (label.empty()) label = keys[i];
+    p.text(label, br.x, br.y, 26, true, theme::mint, cellH, Align::Center, br.w, true);
+    drawPressOverlay(*this, br, 10);
+    if (clicked(br)) { play("click"); setLanguage(keys[i]); return; }
+  }
+  if (mouseUpThisFrame && uiLayer == 1 && !contains(Rect{x, y, w, h}, mx, my)) closeDialog();
+}
+
+void App::drawDialogs() {
+  p.rect(0, 30, 1080, 660, Color(0, 0, 0, 0.75f));
+  switch (dialog) {
+    case Dialog::TrainingCount: drawDialogTrainingCount(); break;
+    case Dialog::Tiebreak: drawDialogTiebreak(); break;
+    case Dialog::Abandon: drawDialogAbandon(); break;
+    case Dialog::Servers: drawDialogServers(); break;
+    case Dialog::Language: drawDialogLanguage(); break;
+    default: break;
+  }
+}
+
+// ---------------------------------------------------------------- bars
+
+void App::drawTopBar() {
+  p.rect(0, 0, 1080, 30, theme::brand);
+  auto face = [&](const Rect& r, const char* svg, const std::string& label, bool backStyle) {
+    // Bar button face: button rect has 3px top/bottom, 10px left/right padding.
+    Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    if (backStyle) {
+      Texture t = images.svg(svg, 96, 96);
+      p.icon(t, fr.x + fr.w / 2 - 12, fr.y + fr.h / 2 - 12, 24, 24, theme::brand);
+    } else {
+      Texture t = images.svg(svg, 96, 96);
+      p.icon(t, fr.x + 10, fr.y, 24, 24, theme::brand);
+      p.text(label, fr.x + 40, fr.y, 20, false, theme::brand, 24, Align::Left, fr.w - 50, true);
+    }
+    drawPressOverlay(*this, r, 5);
+  };
+  bool settingsOrHome = screen == Screen::Home || screen == Screen::Settings;
+  float titleX = 130;
+  if (screen == Screen::Home) {
+    // Server selector button (not part of the original page, kept small).
+    Rect sb{10, 0, 190, 30};
+    Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Left, fr.w - 12, true);
+    drawPressOverlay(*this, sb, 5);
+    if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
+  } else if (screen == Screen::Settings) {
+    Rect sb{10, 0, 190, 30};
+    Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::brand, 24, Align::Left, fr.w - 12, true);
+    drawPressOverlay(*this, sb, 5);
+    if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
+  } else if (canGoBack()) {
+    Rect br{0, 0, 120, 30};
+    face(br, icons::BACK_ICON, "", true);
+    if (clicked(br)) { goBack(); }
+  }
+  // Title.
+  std::string title;
+  if (screen == Screen::Settings) title = data.text("settings", "settings");
+  else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle)) title = data.modeName(roomMode);
+  if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
+  // Reference button on the right.
+  Rect rb{880, 0, 200, 30};
+  face(rb, icons::REFERENCE_ICON, data.text("reference", "reference"), false);
+  if (clicked(rb)) { play("click"); showToast("The Bible is not implemented yet.", 2.0); }
+  (void)settingsOrHome;
+}
+
+void App::drawBottomBar() {
+  p.rect(0, 690, 1080, 30, theme::brand);
+  if (!config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::mint, 30, Align::Center, 200, true);
+  auto face = [&](const Rect& r, const char* svg, const std::string& label) {
+    Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::mint, 5);
+    Texture t = images.svg(svg, 96, 96);
+    p.icon(t, fr.x + 10, fr.y, 24, 24, theme::brand);
+    p.text(label, fr.x + 40, fr.y, 20, false, theme::brand, 24, Align::Left, fr.w - 50, true);
+    drawPressOverlay(*this, r, 5);
+  };
+  if (screen == Screen::Home || screen == Screen::Settings) {
+    Rect sb{440, 690, 200, 30};
+    face(sb, icons::SETTINGS_ICON, data.text("settings", "settings"));
+    if (clicked(sb)) toggleSettings();
+  }
+  // Volume controls at the right.
+  int level = config.volume;
+  float vx = 1080 - 10 - 150;
+  Rect mute{vx, 690, 30, 30};
+  const char* vic = level == 0 ? icons::MUTED_ICON : level <= 50 ? icons::LOW_VOLUME_ICON : icons::HIGH_VOLUME_ICON;
+  Texture vt = images.svg(vic, 96, 96);
+  p.icon(vt, vx, 690, 30, 30, level == 0 ? theme::mint.withAlpha(0.25f) : theme::mint);
+  if (clicked(mute)) {
+    if (config.volume == 0) config.volume = lastVolume > 0 ? lastVolume : 50;
+    else { lastVolume = config.volume; config.volume = 0; }
+    audio.setVolume(config.volume, config.muted);
+    saveConfig();
+  }
+  for (int i = 0; i < 10; i++) {
+    Rect br{vx + 30 + i * 12, 690, 12, 30};
+    bool on = level >= (i + 1) * 10;
+    p.rect(br.x + 1, 695, 10, 20, theme::mint.withAlpha(on ? 1.0f : 0.25f));
+    if (clicked(br)) {
+      config.volume = (i + 1) * 10;
+      if (config.volume > 0) lastVolume = config.volume;
+      audio.setVolume(config.volume, config.muted);
+      saveConfig();
+    }
+  }
+}
+
+// ---------------------------------------------------------------- frame
+
+void App::draw() {
+  if (!vk.beginFrame(theme::page)) return;
+
+  int wpt = 1, hpt = 1;
+  SDL_GetWindowSize(window, &wpt, &hpt);
+  SDL_GetWindowSizeInPixels(window, &winPxW, &winPxH);
+  float dpr = (float)winPxW / std::max(1, wpt);
+  float cssScale = std::min({1.0f, (float)(wpt - 16) / 1080.0f, (float)(hpt - 16) / 720.0f});
+  frameScale = cssScale * dpr;
+  frameOriginX = (winPxW - 1080.0f * frameScale) * 0.5f;
+  frameOriginY = (winPxH - 720.0f * frameScale) * 0.5f;
+
+  p.beginFrame();
+  p.setTransform(frameScale, frameOriginX, frameOriginY);
+  // The shell.
+  p.rect(0, 0, 1080, 720, theme::brand);
+
+  // Body content clipped to the body region.
+  p.pushClip(0, 30, 1080, 660);
+  uiLayer = 0;
+  switch (screen) {
+    case Screen::Home: drawHome(*this); break;
+    case Screen::Menu: drawMenu(*this); break;
+    case Screen::Training: drawTraining(*this); break;
+    case Screen::Battle: drawBattleScreen(*this); break;
+    case Screen::Settings: drawSettings(*this); break;
+  }
+  p.popClip();
+
+  drawTopBar();
+  drawBottomBar();
+
+  if (dialog != Dialog::None) {
+    uiLayer = 1;
+    drawDialogs();
+    uiLayer = 0;
+  }
+
+  // Toast message.
+  if (!toast.empty() && nowMs < toastUntil) {
+    float tw = std::min(900.0f, p.measure(toast, 26, true) + 40);
+    p.rect((1080 - tw) / 2, 690 - 70, tw, 48, Color(0.07f, 0.07f, 0.07f, 0.9f), 12);
+    p.text(toast, (1080 - tw) / 2 + 20, 690 - 70, 26, true, theme::cream, 48, Align::Center, tw - 40, true);
+  }
+
+  mouseUpThisFrame = false;
+  keyBackspace = keyEnter = keyEscape = keyDelete = false;
+  textInput.clear();
+  vk.endFrame();
+}
+
+int App::run() {
+  bool shotRequested = false;
+  int targetFrames = opts.frames > 0 ? opts.frames : (!opts.screenshot.empty() ? 3 : 0);
+  while (running) {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      switch (ev.type) {
+        case SDL_EVENT_QUIT:
+          running = false;
+          break;
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_RESIZED:
+          vk.notifyResize();
+          break;
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+          running = false;
+          break;
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+          if (ev.button.button == SDL_BUTTON_LEFT) mouseUpThisFrame = true;
+          if (ev.button.button == SDL_BUTTON_RIGHT) rightUpThisFrame = true;
+          break;
+        case SDL_EVENT_MOUSE_WHEEL:
+          break;
+        case SDL_EVENT_TEXT_INPUT:
+          if (activeBuffer) {
+            textInput += ev.text.text;
+            std::string add = ev.text.text;
+            auto chars = splitUtf8(*activeBuffer);
+            auto newChars = splitUtf8(add);
+            for (auto& c : newChars) {
+              if (chars.size() < activeMaxLen) { *activeBuffer += c; chars.push_back(c); }
+            }
+          }
+          break;
+        case SDL_EVENT_KEY_DOWN:
+          if (ev.key.key == SDLK_BACKSPACE) keyBackspace = true;
+          else if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER) keyEnter = true;
+          else if (ev.key.key == SDLK_ESCAPE) keyEscape = true;
+          else if (ev.key.key == SDLK_DELETE) keyDelete = true;
+          break;
+        default:
+          break;
+      }
+    }
+    // Keyboard editing for the active text field.
+    if (activeBuffer) {
+      if (keyBackspace) {
+        auto chars = splitUtf8(*activeBuffer);
+        if (!chars.empty()) {
+          chars.pop_back();
+          activeBuffer->clear();
+          for (auto& c : chars) *activeBuffer += c;
+        }
+      }
+      if (keyEnter && activeSubmit) {
+        auto fn = activeSubmit;
+        fn();
+      }
+      if (keyEscape) {
+        activeFieldId.clear();
+        activeBuffer = nullptr;
+        activeSubmit = nullptr;
+        SDL_StopTextInput(window);
+        SDL_StartTextInput(window);
+      }
+    } else if (keyEscape) {
+      if (dialog != Dialog::None) goBack();
+    }
+
+    // Mouse in design coordinates (shell space, matching this frame's transform).
+    float mwx = 0, mwy = 0;
+    SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mwx, &mwy);
+    mouseDown = (buttons & SDL_BUTTON_LMASK) != 0;
+    {
+      int cw = 1, ch = 1;
+      SDL_GetWindowSize(window, &cw, &ch);
+      SDL_GetWindowSizeInPixels(window, &winPxW, &winPxH);
+      float dpr = (float)winPxW / std::max(1, cw);
+      float cssScale = std::min({1.0f, (float)(cw - 16) / 1080.0f, (float)(ch - 16) / 720.0f});
+      frameScale = cssScale * dpr;
+      frameOriginX = (winPxW - 1080.0f * frameScale) * 0.5f;
+      frameOriginY = (winPxH - 720.0f * frameScale) * 0.5f;
+      float mpx = mwx * dpr, mpy = mwy * dpr;
+      mx = (mpx - frameOriginX) / std::max(0.0001f, frameScale);
+      my = (mpy - frameOriginY) / std::max(0.0001f, frameScale);
+    }
+
+    network.drain();
+    frameNow = monotonicMs();
+    nowMs = (double)(frameNow - startMs);
+    if (battle) battle->tick(frameNow);
+
+    if (!opts.screenshot.empty() && !shotRequested && frameCount >= std::max(0, targetFrames - 1)) {
+      vk.requestScreenshot(opts.screenshot);
+      shotRequested = true;
+    }
+    draw();
+    frameCount++;
+    if (targetFrames > 0 && frameCount >= targetFrames) {
+      running = false;
+      if (!opts.screenshot.empty() && opts.exitAfterMs == 0) {
+        // Test capture mode: skip driver teardown (a software Vulkan driver crashes while
+        // destroying the readback buffer after a screenshot copy).
+        std::fflush(nullptr);
+        _exit(0);
+      }
+    }
+    if (opts.exitAfterMs > 0 && nowMs >= opts.exitAfterMs) running = false;
+  }
+  close();
+  return 0;
+}
+
+} // namespace gf
+
+// ---------------------------------------------------------------- main
+
+static void crashHandler(int sig) {
+  void* frames[32];
+  int n = backtrace(frames, 32);
+  fprintf(stderr, "CRASH signal %d\n", sig);
+  backtrace_symbols_fd(frames, n, 2);
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+int main(int argc, char** argv) {
+  signal(SIGSEGV, crashHandler);
+  signal(SIGABRT, crashHandler);
+  gf::App app;
+  if (!app.init(argc, argv)) return 1;
+  return app.run();
+}

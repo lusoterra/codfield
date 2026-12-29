@@ -1,0 +1,3 @@
+#pragma once
+#define GF_VERSION "@PROJECT_VERSION@"
+#define GF_SOURCE_ASSETS "@CMAKE_SOURCE_DIR@/assets"
