@@ -66,7 +66,7 @@ class TextEngine {
   // produced or cached and `out` is ignored (used for measuring).
   float shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize);
 
-  static constexpr int kSupersample = 2;
+  static constexpr int kSupersample = 4;
   static constexpr int kPad = 2; // zero texels kept around every glyph in the atlas
 
   VkRenderer* vk_ = nullptr;
