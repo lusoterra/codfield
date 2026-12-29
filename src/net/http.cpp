@@ -4,6 +4,7 @@
 
 #include "util.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -225,97 +226,156 @@ int Network::watch(std::string url, std::vector<std::string> headers, WatchCallb
     if (!multi) return;
     std::string lastData;
     long lastReportedStatus = 0;
-    while (!w->stop) {
-      uint64_t connectStart = monotonicMs();
-      bool reopenRequested = false;
-      CURL* easy = makeEasy("GET", w->url, "", w->headers, nullptr, nullptr);
-      if (!easy) { self->post([] {}); sleepMs(1000); continue; }
-      // Disable the 30s total timeout: SSE streams stay open.
-      curl_easy_setopt(easy, CURLOPT_TIMEOUT, 0L);
-      std::string buf;
-      std::string eventName;
-      std::string dataBuf;
-      struct Ctx { Network::Watch* w; std::string* buf; std::string* eventName; std::string* dataBuf; std::string* lastData; bool* reopenRequested; } ctx{w.get(), &buf, &eventName, &dataBuf, &lastData, &reopenRequested};
-      curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, +[](char* ptr, size_t size, size_t nmemb, void* ud) -> size_t {
-        auto* c = (Ctx*)ud;
-        size_t n = size * nmemb;
-        c->buf->append(ptr, n);
-        size_t start = 0;
-        bool restart = false;
-        while (true) {
-          size_t nl = c->buf->find('\n', start);
-          if (nl == std::string::npos) break;
-          std::string line = c->buf->substr(start, nl - start);
-          if (!line.empty() && line.back() == '\r') line.pop_back();
-          start = nl + 1;
-          if (line.empty()) {
-            if (!c->dataBuf->empty()) {
-              if (*c->eventName == "reopen") {
-                restart = true;
-                *c->reopenRequested = true;
-              } else if (c->eventName->empty() || *c->eventName == "message") {
-                if (*c->dataBuf != *c->lastData) {
-                  *c->lastData = *c->dataBuf;
-                  auto ww = c->w;
-                  ww->deliver(*c->dataBuf);
-                }
-              }
-              c->dataBuf->clear();
-            }
-            c->eventName->clear();
-          } else if (line[0] == ':') {
-            // comment / heartbeat
-          } else if (line.rfind("event:", 0) == 0) {
-            *c->eventName = line.substr(6);
-            while (!c->eventName->empty() && (*c->eventName)[0] == ' ') c->eventName->erase(c->eventName->begin());
-          } else if (line.rfind("data:", 0) == 0) {
-            std::string d = line.substr(5);
-            if (!d.empty() && d[0] == ' ') d.erase(d.begin());
-            if (!c->dataBuf->empty()) *c->dataBuf += "\n";
-            *c->dataBuf += d;
-          }
-          if (restart) break;
-        }
-        if (start > 0) c->buf->erase(0, start);
-        return restart ? 0 : n;
-      });
-      curl_easy_setopt(easy, CURLOPT_WRITEDATA, &ctx);
-      curl_multi_add_handle(multi, easy);
-      bool done = false;
-      int running = 1;
-      while (!done && !w->stop) {
-        curl_multi_perform(multi, &running);
-        // Report the status as soon as headers arrive, and again whenever it
-        // changes (e.g. a reconnect after revocation now gets its 403).
-        long liveCode = 0;
-        curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &liveCode);
-        if (liveCode != 0 && liveCode != lastReportedStatus) {
-          lastReportedStatus = liveCode;
-          w->deliverStatus(liveCode);
-        }
-        int msgs = 0;
-        while (CURLMsg* m = curl_multi_info_read(multi, &msgs)) {
-          if (m->msg == CURLMSG_DONE) done = true;
-        }
-        if (!done) curl_multi_poll(multi, nullptr, 0, 50, nullptr);
-      }
-      long code = 0;
-      curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+    auto reportStatus = [&](long code) {
       if (code != 0 && code != lastReportedStatus) {
         lastReportedStatus = code;
         w->deliverStatus(code);
       }
-      curl_multi_remove_handle(multi, easy);
-      freeEasy(easy);
-      if (w->stop) break;
-      uint64_t duration = monotonicMs() - connectStart;
-      if (!reopenRequested && (code == 0 || code >= 400 || duration < 2000)) {
-        // Back off before reconnecting (errors, and streams that close again
-        // almost immediately). A server-requested reopen reconnects at once.
-        for (int i = 0; i < 20 && !w->stop; i++) sleepMs(100);
+    };
+    // One SSE connection. During a server-requested reopen a second
+    // connection is opened alongside the first (the server keeps the old
+    // stream valid for a grace window); the old one is retired only once
+    // the new one has proven itself with response headers, so updates keep
+    // flowing across the handover and presence does not lapse. Both
+    // connections share the dedup state (lastData).
+    struct Conn {
+      CURL* easy = nullptr;
+      Network::Watch* watch = nullptr;
+      std::string* lastData = nullptr;
+      std::string buf, eventName, dataBuf;
+      bool reopenRequested = false;
+      uint64_t startedAt = 0;
+    };
+    std::unique_ptr<Conn> primary, pending;
+    auto makeConn = [&]() -> std::unique_ptr<Conn> {
+      CURL* easy = makeEasy("GET", w->url, "", w->headers, nullptr, nullptr);
+      if (!easy) return nullptr;
+      curl_easy_setopt(easy, CURLOPT_TIMEOUT, 0L); // SSE streams stay open
+      auto conn = std::make_unique<Conn>();
+      conn->easy = easy;
+      conn->watch = w.get();
+      conn->lastData = &lastData;
+      conn->startedAt = monotonicMs();
+      curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, +[](char* ptr, size_t size, size_t nmemb, void* ud) -> size_t {
+        auto* c = (Conn*)ud;
+        size_t n = size * nmemb;
+        c->buf.append(ptr, n);
+        size_t start = 0;
+        while (true) {
+          size_t nl = c->buf.find('\n', start);
+          if (nl == std::string::npos) break;
+          std::string line = c->buf.substr(start, nl - start);
+          if (!line.empty() && line.back() == '\r') line.pop_back();
+          start = nl + 1;
+          if (line.empty()) {
+            if (!c->dataBuf.empty()) {
+              if (c->eventName == "reopen") {
+                c->reopenRequested = true; // loop opens the successor; stream stays open
+              } else if (c->eventName.empty() || c->eventName == "message") {
+                if (*c->lastData != c->dataBuf) {
+                  *c->lastData = c->dataBuf;
+                  c->watch->deliver(c->dataBuf);
+                }
+              }
+              c->dataBuf.clear();
+            }
+            c->eventName.clear();
+          } else if (line[0] == ':') {
+            // comment / heartbeat
+          } else if (line.rfind("event:", 0) == 0) {
+            c->eventName = line.substr(6);
+            while (!c->eventName.empty() && c->eventName[0] == ' ') c->eventName.erase(c->eventName.begin());
+          } else if (line.rfind("data:", 0) == 0) {
+            std::string d = line.substr(5);
+            if (!d.empty() && d[0] == ' ') d.erase(d.begin());
+            if (!c->dataBuf.empty()) c->dataBuf += "\n";
+            c->dataBuf += d;
+          }
+        }
+        if (start > 0) c->buf.erase(0, start);
+        return n;
+      });
+      curl_easy_setopt(easy, CURLOPT_WRITEDATA, conn.get());
+      curl_multi_add_handle(multi, easy);
+      return conn;
+    };
+    auto dropConn = [&](std::unique_ptr<Conn>& conn) {
+      if (!conn) return;
+      curl_multi_remove_handle(multi, conn->easy);
+      freeEasy(conn->easy);
+      conn.reset();
+    };
+    auto codeOf = [&](Conn* conn) -> long {
+      long code = 0;
+      if (conn && conn->easy) curl_easy_getinfo(conn->easy, CURLINFO_RESPONSE_CODE, &code);
+      return code;
+    };
+    bool haveDeath = false;
+    bool lastDeathReopen = false;
+    long lastDeathCode = 0;
+    uint64_t lastDeathDuration = 0;
+    while (!w->stop) {
+      if (!primary && !pending) {
+        if (haveDeath && !lastDeathReopen && (lastDeathCode == 0 || lastDeathCode >= 400 || lastDeathDuration < 2000)) {
+          for (int i = 0; i < 20 && !w->stop; i++) sleepMs(100);
+          if (w->stop) break;
+        }
+        primary = makeConn();
+        if (!primary) { sleepMs(1000); continue; }
+        haveDeath = false;
       }
+      int running = 0;
+      curl_multi_perform(multi, &running);
+      std::vector<CURL*> doneHandles;
+      int msgs = 0;
+      CURLMsg* msg = nullptr;
+      while ((msg = curl_multi_info_read(multi, &msgs)) != nullptr) {
+        if (msg->msg == CURLMSG_DONE) doneHandles.push_back(msg->easy_handle);
+      }
+      auto isDone = [&](Conn* conn) {
+        return conn && std::find(doneHandles.begin(), doneHandles.end(), conn->easy) != doneHandles.end();
+      };
+      if (pending && isDone(pending.get())) {
+        reportStatus(codeOf(pending.get()));
+        dropConn(pending); // failed overlap attempt; primary keeps streaming
+      }
+      if (primary && isDone(primary.get())) {
+        lastDeathCode = codeOf(primary.get());
+        reportStatus(lastDeathCode);
+        lastDeathDuration = monotonicMs() - primary->startedAt;
+        lastDeathReopen = primary->reopenRequested;
+        haveDeath = true;
+        dropConn(primary);
+        if (pending) {
+          primary = std::move(pending);
+          pending.reset();
+          haveDeath = false;
+        }
+      }
+      if (primary) reportStatus(codeOf(primary.get()));
+      if (pending) reportStatus(codeOf(pending.get()));
+      // The successor proved itself with headers: retire the old stream.
+      if (primary && pending) {
+        long pc = codeOf(pending.get());
+        if (pc != 0 && pc < 400) {
+          dropConn(primary);
+          primary = std::move(pending);
+          pending.reset();
+        }
+      }
+      // Successor never got headers (stalled connect): abandon the attempt.
+      if (pending && codeOf(pending.get()) == 0 && monotonicMs() - pending->startedAt > 15000) dropConn(pending);
+      if (primary && primary->reopenRequested && !pending) {
+        primary->reopenRequested = false;
+        pending = makeConn();
+        if (!pending) primary->reopenRequested = true;
+      }
+      if (primary || pending) curl_multi_poll(multi, nullptr, 0, 50, nullptr);
     }
+    dropConn(primary);
+    dropConn(pending);
     curl_multi_cleanup(multi);
+    (void)self;
   });
   return w->id;
 }
