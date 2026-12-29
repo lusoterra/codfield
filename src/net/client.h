@@ -28,6 +28,9 @@ class ApiClient {
   // Deletes the current account (official: Firebase accounts:delete; custom
   // server: DELETE /api/auth) and clears the stored identity on success.
   void deleteAccount(std::function<void(bool ok, const std::string& error)> cb);
+  // Stores an imported identity for the given server URL (the same file the
+  // normal sign-in flow uses), and adopts it when it is the current server.
+  void importIdentity(const Identity& id, const std::string& serverUrl);
   void getDoc(const std::string& path, JsonCallback cb);
   void callFunction(const std::string& action, const ojson& payload, JsonCallback cb);
   int watchDoc(const std::string& path, std::function<void(const ojson&)> onData, std::function<void(long)> onStatus = nullptr);

@@ -23,6 +23,68 @@ static bool hasArg(int argc, char** argv, const char* name) {
   return false;
 }
 
+static void accountSaveCallback(void* userdata, const char* const* filelist, int) {
+  auto* app = (App*)userdata;
+  if (app && filelist && filelist[0]) app->pendingExportPath = filelist[0];
+}
+static void accountOpenCallback(void* userdata, const char* const* filelist, int) {
+  auto* app = (App*)userdata;
+  if (app && filelist && filelist[0]) app->pendingImportPath = filelist[0];
+}
+
+std::string App::exportAccountJson() {
+  const Identity& id = api.identity();
+  ojson j = ojson::object();
+  j["godfieldAccount"] = 1;
+  j["server"] = api.currentUrl();
+  j["uid"] = id.uid;
+  j["token"] = id.token;
+  if (!id.refresh.empty()) j["refresh"] = id.refresh;
+  if (id.expiresAt) j["expiresAt"] = id.expiresAt;
+  return j.dump(2);
+}
+
+bool App::applyAccountJson(const std::string& text) {
+  try {
+    ojson j = ojson::parse(text);
+    if (!j.is_object() || !j.contains("uid") || !j["uid"].is_string() ||
+        !j.contains("token") || !j["token"].is_string())
+      throw std::runtime_error("bad account shape");
+    Identity id;
+    id.uid = j["uid"].get<std::string>();
+    id.token = j["token"].get<std::string>();
+    if (id.uid.empty() || id.token.empty()) throw std::runtime_error("empty account");
+    if (j.contains("refresh") && j["refresh"].is_string()) id.refresh = j["refresh"].get<std::string>();
+    if (j.contains("expiresAt")) {
+      const ojson& v = j["expiresAt"];
+      if (v.is_number_integer() && v.get<long long>() > 0) id.expiresAt = (uint64_t)v.get<long long>();
+      else if (v.is_number_unsigned()) id.expiresAt = v.get<uint64_t>();
+    }
+    std::string srv = (j.contains("server") && j["server"].is_string()) ? j["server"].get<std::string>() : api.currentUrl();
+    if (srv.empty()) srv = server.url;
+    api.importIdentity(id, srv);
+    showToast(data.nativeText("settings.accountImported"), 3.0);
+    if (serverChosen && normalizeUrl(srv) == api.currentUrl()) {
+      authReady = false;
+      api.ensureAuth([this](bool ok, const std::string& e) { onAuth(ok, e); });
+    }
+    return true;
+  } catch (...) {
+    showToast(data.nativeText("settings.accountImportFailed"), 3.0);
+    return false;
+  }
+}
+
+void App::pickAccountFileForExport() {
+  SDL_DialogFileFilter filters[] = {{"JSON", "json"}};
+  SDL_ShowSaveFileDialog(accountSaveCallback, this, window, filters, 1, "godfield-account.json");
+}
+
+void App::pickAccountFileForImport() {
+  SDL_DialogFileFilter filters[] = {{"JSON", "json"}};
+  SDL_ShowOpenFileDialog(accountOpenCallback, this, window, filters, 1, nullptr, false);
+}
+
 bool App::init(int argc, char** argv) {
   opts.screenshot = argValue(argc, argv, "--screenshot");
   opts.serverOverride = argValue(argc, argv, "--server");
@@ -766,6 +828,47 @@ void App::drawDialogDeleteAccount() {
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
+void App::drawDialogImportAccount() {
+  float w = 720, h = 320;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text(data.nativeText("settings.importAccount"), x, y + 16, 40, true, theme::brand, 54, Align::Center, w);
+  Rect field{x + 30, y + 90, w - 60, 40};
+  textField(*this, "account.import", field, accountImportInput, 8192, 20, theme::input, theme::olive, false, false,
+            data.nativeText("settings.pasteAccountPh"));
+  if (activeFieldId == "account.import") {
+    activeSubmit = [this]() {
+      if (applyAccountJson(accountImportInput)) {
+        accountImportInput.clear();
+        closeDialog();
+      }
+    };
+  }
+  Rect imp{x + 30, y + 150, 200, 48};
+  p.rect(imp.x, imp.y, imp.w, imp.h, theme::brandBlue, 8);
+  p.text(data.nativeText("settings.importAccount"), imp.x, imp.y, 24, true, theme::mint, imp.h, Align::Center, imp.w, true);
+  drawPressOverlay(*this, imp, 8);
+  if (clicked(imp)) {
+    if (applyAccountJson(accountImportInput)) {
+      accountImportInput.clear();
+      closeDialog();
+      return;
+    }
+  }
+  Rect file{x + 250, y + 150, 260, 48};
+  p.rect(file.x, file.y, file.w, file.h, theme::brandBlue, 8);
+  p.text(data.nativeText("settings.importFromFile"), file.x, file.y, 24, true, theme::mint, file.h, Align::Center, file.w, true);
+  drawPressOverlay(*this, file, 8);
+  if (clicked(file)) pickAccountFileForImport();
+  Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
+  p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
+  p.text(data.nativeText("server.close"), close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
+  drawPressOverlay(*this, close, 8);
+  if (clicked(close)) { play("click"); closeDialog(); return; }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
 void App::drawDialogServers() {
   auto entries = servers();
   float w = 760;
@@ -864,6 +967,7 @@ void App::drawDialogs() {
     case Dialog::Tiebreak: drawDialogTiebreak(); break;
     case Dialog::Abandon: drawDialogAbandon(); break;
     case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
+    case Dialog::ImportAccount: drawDialogImportAccount(); break;
     case Dialog::Servers: drawDialogServers(); break;
     case Dialog::Language: drawDialogLanguage(); break;
     default: break;
@@ -1128,6 +1232,22 @@ int App::run() {
           break;
       }
     }
+    // File-dialog results (account export/import).
+    if (!pendingExportPath.empty()) {
+      std::string path = pendingExportPath;
+      pendingExportPath.clear();
+      if (writeFile(path, pendingExportJson))
+        showToast(data.nativeText("settings.accountDownloaded"), 2.5);
+      else
+        showToast(data.nativeText("settings.accountImportFailed"), 3.0);
+      pendingExportJson.clear();
+    }
+    if (!pendingImportPath.empty()) {
+      std::string path = pendingImportPath;
+      pendingImportPath.clear();
+      if (applyAccountJson(readFile(path)) && dialog == Dialog::ImportAccount) closeDialog();
+    }
+
     // Keyboard editing for the active text field, with a caret and selection
     // measured in codepoints. Mouse placement happens in textField().
     if (activeBuffer) {

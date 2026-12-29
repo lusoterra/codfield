@@ -42,7 +42,22 @@ void drawSettings(App& app) {
   y += 40 + 20;
   action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.openDialog(Dialog::DeleteAccount); });
   y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, "Servers", [&app] { app.openDialog(Dialog::Servers); });
+  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.nativeText("server.title"), [&app] { app.openDialog(Dialog::Servers); });
+  y += 40 + 20;
+  action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.copyAccount"), [&app] {
+    if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
+    if (SDL_SetClipboardText(app.exportAccountJson().c_str())) app.showToast(app.data.nativeText("settings.accountCopied"), 2.5);
+  });
+  action(Rect{gx + 360, y, 340, 40}, app.data.nativeText("settings.downloadAccount"), [&app] {
+    if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
+    app.pendingExportJson = app.exportAccountJson();
+    app.pickAccountFileForExport();
+  });
+  y += 40 + 20;
+  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.nativeText("settings.importAccount"), [&app] {
+    app.accountImportInput.clear();
+    app.openDialog(Dialog::ImportAccount);
+  });
   y += 40 + 30;
 
   // Player mods (mods that only change the interface) from the server.

@@ -30,6 +30,7 @@ enum class Dialog {
   AddServer,
   Language,
   DeleteAccount,
+  ImportAccount,
 };
 
 struct LaunchOptions {
@@ -125,6 +126,7 @@ class App {
 
   // Network state.
   bool authReady = false;
+  bool serverChosen = false; // a server connection was started (manual pick, saved choice, or CLI)
   bool authFailed = false;
   std::string authError;
   ojson userCount = ojson::object();
@@ -145,6 +147,7 @@ class App {
   std::string nameInput;
   std::string serverNameInput;
   std::string serverUrlInput;
+  std::string accountImportInput;
   std::string addServerError;
   bool hasPendingRestore = false;
   bool pendingEnter = false;
@@ -165,6 +168,14 @@ class App {
   void play(const std::string& sound) { audio.play(sound); }
   void saveConfig();
   void showToast(const std::string& msg, double seconds = 3.0);
+  // Account export/import (settings): JSON of {server, uid, token, refresh, expiresAt}.
+  std::string exportAccountJson();
+  bool applyAccountJson(const std::string& text);
+  void pickAccountFileForExport();
+  void pickAccountFileForImport();
+  std::string pendingExportJson;
+  std::string pendingExportPath;
+  std::string pendingImportPath;
   std::string tr(const std::string& group, const std::string& key) const { return data.text(group, key); }
   std::string fmt(const std::string& tmpl, const std::string& name, const std::string& value) const { return data.fmt(tmpl, name, value); }
   std::string currentUserName() const;
@@ -211,6 +222,7 @@ class App {
   void drawDialogTiebreak();
   void drawDialogAbandon();
   void drawDialogDeleteAccount();
+  void drawDialogImportAccount();
   void drawDialogLanguage();
 };
 

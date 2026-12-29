@@ -389,6 +389,11 @@ void ApiClient::deleteAccount(std::function<void(bool, const std::string&)> cb) 
   });
 }
 
+void ApiClient::importIdentity(const Identity& id, const std::string& serverUrl) {
+  saveIdentity(serverUrl, id);
+  if (normalizeUrl(serverUrl) == url_) identity_ = id;
+}
+
 void ApiClient::getDoc(const std::string& path, JsonCallback cb) {
   if (server_.official) {
     officialGetDoc(path, cb, true);
