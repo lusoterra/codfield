@@ -837,9 +837,13 @@ void VkRenderer::endFrame() {
       vkUnmapMemory(dev_, vboMem_);
       VkDeviceSize off = 0;
       vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &off);
+      Texture lastBound = kNoTexture;
       for (auto& dc : frameCmds_) {
         vkCmdSetScissor(cmd, 0, 1, &dc.scissor);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &textures_[dc.tex].set, 0, nullptr);
+        if (dc.tex != lastBound) {
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &textures_[dc.tex].set, 0, nullptr);
+          lastBound = dc.tex;
+        }
         vkCmdDraw(cmd, dc.count, 1, dc.first, 0);
       }
       drewVerts = true;

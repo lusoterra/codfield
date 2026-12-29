@@ -32,7 +32,9 @@ class ImageCache {
   Texture svgAsset(const std::string& path, int pixelW, int pixelH);
   const std::string& assetsRoot() const { return assets_; }
   std::string resolve(const std::string& path) const;
-  void clear() { cache_.clear(); svgCache_.clear(); }
+  // Destroys every cached GPU texture and empties the caches. Call only
+  // outside an active frame (no submitted draws may reference the textures).
+  void clear();
 
  private:
   VkRenderer* vk_ = nullptr;

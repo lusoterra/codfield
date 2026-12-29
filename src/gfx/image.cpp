@@ -44,6 +44,17 @@ std::string ImageCache::resolve(const std::string& path) const {
   return pathJoin(assets_, p);
 }
 
+void ImageCache::clear() {
+  if (vk_) {
+    for (auto& [path, t] : cache_) if (t != kNoTexture) vk_->destroyTexture(t);
+    for (auto& [key, t] : svgCache_) if (t != kNoTexture) vk_->destroyTexture(t);
+    for (auto& [key, t] : svgAssetCache_) if (t != kNoTexture) vk_->destroyTexture(t);
+  }
+  cache_.clear();
+  svgCache_.clear();
+  svgAssetCache_.clear();
+}
+
 Texture ImageCache::asset(const std::string& path) {
   auto it = cache_.find(path);
   if (it != cache_.end()) return it->second;
@@ -51,9 +62,15 @@ Texture ImageCache::asset(const std::string& path) {
   ImageData img;
   std::string err;
   Texture t = kNoTexture;
-  if (loadImageFile(full, img, &err)) t = vk_->createTextureRGBA(img.rgba.data(), img.w, img.h);
-  else if (!path.empty()) fprintf(stderr, "image: %s\n", err.c_str());
-  cache_[path] = t;
+  if (loadImageFile(full, img, &err)) {
+    t = vk_->createTextureRGBA(img.rgba.data(), img.w, img.h);
+    // Cache successes and missing-file failures, but retry after a transient
+    // GPU allocation failure instead of blanking the asset until restart.
+    if (t != kNoTexture) cache_[path] = t;
+  } else {
+    if (!path.empty()) fprintf(stderr, "image: %s\n", err.c_str());
+    cache_[path] = t;
+  }
   return t;
 }
 
@@ -67,7 +84,11 @@ Texture ImageCache::svg(const std::string& svg, int pixelW, int pixelH) {
   auto it = svgCache_.find(key);
   if (it != svgCache_.end()) return it->second;
   ImageData img = renderSvg(svg, pixelW, pixelH);
-  Texture t = img.ok() ? vk_->createTextureRGBA(img.rgba.data(), img.w, img.h) : kNoTexture;
+  Texture t = kNoTexture;
+  if (img.ok()) {
+    t = vk_->createTextureRGBA(img.rgba.data(), img.w, img.h);
+    if (t == kNoTexture) return t; // transient: retry next call
+  }
   svgCache_[key] = t;
   return t;
 }
@@ -78,7 +99,11 @@ Texture ImageCache::svgAsset(const std::string& path, int pixelW, int pixelH) {
   if (it != svgAssetCache_.end()) return it->second;
   std::string data = readFile(resolve(path));
   Texture t = data.empty() ? kNoTexture : svg(data, pixelW, pixelH);
-  svgAssetCache_[key] = t;
+  // svg() declines to cache its own transient failures by returning
+  // kNoTexture with an empty file check above; only cache non-transient
+  // results here when the underlying SVG rendered but upload failed is
+  // indistinguishable, so cache only successes and missing files.
+  if (t != kNoTexture || data.empty()) svgAssetCache_[key] = t;
   return t;
 }
 
