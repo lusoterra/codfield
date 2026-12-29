@@ -127,7 +127,8 @@ Details are in [docs/REFERENCES.md](docs/REFERENCES.md).
 
 ## License
 
-Original source code is MIT-licensed. The fan-project disclaimer, the
-exclusion of game assets from the code license, and third-party component
-notes are in [LICENSE](LICENSE). The files under `assets/` belong to their
-original authors and are included only for compatibility use.
+No license is granted for this project at this time; all rights reserved.
+The Dogfield reference implementation this client follows is not licensed
+yet, so licensing terms will be revisited once that is settled. The files
+under `assets/` belong to their original authors and are included only for
+compatibility use.

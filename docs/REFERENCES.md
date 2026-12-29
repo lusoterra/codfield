@@ -1,8 +1,8 @@
 # References and credits
 
 This is a fan project without any tie to the makers of God Field, Guuji and
-Ami, the official app, or godfield.net. See [LICENSE](../LICENSE) for the
-license and the fan-project notice.
+Ami, the official app, or godfield.net. See the README for the fan-project
+notice.
 
 ## God Field (official game)
 
@@ -75,7 +75,7 @@ deletion parity is already done. Training against bots stays the
 default on the official server until that lands.
 - Both the 3DS and Vita projects state that they are fan projects without any
   tie to the makers of God Field. Their README credits and license notices
-  were the model for this project's [LICENSE](../LICENSE) and README notice.
+  were the model for this project's README notice.
 
 ## Dogfield mods
 
