@@ -39,6 +39,10 @@ class GameData {
 
   // Translations.
   std::string text(const std::string& group, const std::string& key) const;
+  // Strings that only exist in this native client (server browser, toasts,
+  // search fields...), translated for every bundled language. Falls back to
+  // English, then to the key itself.
+  std::string nativeText(const std::string& key) const;
   std::string t(const std::string& group, const std::string& key) const { return text(group, key); }
   std::string game(const std::string& key) const { return text("game", key); }
   std::string app(const std::string& key) const { return text("app", key); }

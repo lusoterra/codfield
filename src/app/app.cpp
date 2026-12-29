@@ -190,8 +190,8 @@ void App::submitName(const std::string& rawName) {
   saveConfig();
   if (name.empty()) return;
   if (!authReady) {
-    if (authFailed) showToast(authError == "official" ? "Official server support is not ready yet. Add a custom server in Server." : ("Sign-in failed: " + authError), 4.0);
-    else { pendingEnter = true; showToast("Connecting...", 2.0); }
+    if (authFailed) showToast(authError == "official" ? data.nativeText("app.officialNotReady") : (data.nativeText("app.signInFailed") + authError), 4.0);
+    else { pendingEnter = true; showToast(data.nativeText("app.connecting"), 2.0); }
     return;
   }
   pendingEnter = false;
@@ -289,7 +289,7 @@ void App::onAuth(bool ok, const std::string& error) {
     authFailed = true;
     authReady = false;
     authError = error;
-    showToast(server.official ? ("Official server sign-in failed: " + error) : ("Sign-in failed: " + error), 4.0);
+    showToast(server.official ? (data.nativeText("app.officialSignInFailed") + error) : (data.nativeText("app.signInFailed") + error), 4.0);
     return;
   }
   authFailed = false;
@@ -332,13 +332,13 @@ void App::switchServer(const ServerEntry& entry) {
   closeDialog();
   connectToServer(entry, true);
   screen = Screen::Home;
-  showToast("Server: " + entry.name, 2.0);
+  showToast(data.nativeText("server.toast") + entry.name, 2.0);
 }
 
 void App::addServer(const std::string& rawName, const std::string& rawUrl) {
   std::string url = normalizeUrl(rawUrl);
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
-    addServerError = "URL must start with http:// or https://";
+    addServerError = data.nativeText("server.urlError");
     return;
   }
   std::string name = trim(rawName);
@@ -394,21 +394,21 @@ void App::chooseModeCard(const std::string& modeKey) {
   const ModeInfo* m = data.mode(modeKey);
   if (!m) return;
   if (!authReady) {
-    if (authFailed) showToast("Sign-in failed: " + authError, 4.0);
-    else showToast("Connecting...", 2.0);
+    if (authFailed) showToast(data.nativeText("app.signInFailed") + authError, 4.0);
+    else showToast(data.nativeText("app.connecting"), 2.0);
     return;
   }
   if (m->base != "training") {
-    showToast("This mode is not available in the native client yet.", 3.0);
+    showToast(data.nativeText("app.modeUnavailable"), 3.0);
     return;
   }
   ojson payload = ojson::object();
   payload["mode"] = modeKey;
   payload["userName"] = config.userName;
   api.callFunction("create-room", payload, [this, modeKey](bool ok, const ojson& res, const std::string& err) {
-    if (!ok) { showToast("Creating the room failed: " + err, 4.0); return; }
+    if (!ok) { showToast(data.nativeText("app.createRoomFailed") + err, 4.0); return; }
     std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
-    if (rid.empty()) { showToast("The server did not return a room id.", 3.0); return; }
+    if (rid.empty()) { showToast(data.nativeText("app.noRoomId"), 3.0); return; }
     enterRoom(modeKey, rid);
   });
 }
@@ -500,7 +500,7 @@ void App::onRoomWatchStatus(long status) {
     roomRecoverAttempts = 0;
     data.enterSetup("training", std::nullopt);
     screen = Screen::Menu;
-    showToast(code == 403 ? "You are no longer in this room." : "The room no longer exists.", 3.0);
+    showToast(code == 403 ? data.nativeText("app.noLongerInRoom") : data.nativeText("app.roomGone"), 3.0);
   };
   if (status == 404) {
     if (!roomId.empty()) eject(status);
@@ -518,7 +518,7 @@ void App::onRoomWatchStatus(long status) {
     recoveringRoom = true;
     roomRecoverAttempts++;
     std::string mode = roomMode, id = roomId;
-    showToast("Connection lost - reconnecting...", 3.0);
+    showToast(data.nativeText("app.reconnecting"), 3.0);
     api.reauthenticate([this, mode, id](bool ok) {
       recoveringRoom = false;
       if (!ok || roomId != id || roomMode != mode) return;
@@ -571,7 +571,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       p["userName"] = config.userName;
       api.callFunction("join-room", p, [this](bool ok, const ojson&, const std::string& err) {
         joiningRoom = false;
-        if (!ok) showToast("Joining the room failed: " + err, 4.0);
+        if (!ok) showToast(data.nativeText("app.joinRoomFailed") + err, 4.0);
       });
     }
     return;
@@ -741,7 +741,7 @@ void App::drawDialogServers() {
   float h = 84 + listH + 136 + (addServerError.empty() ? 0.0f : 28.0f);
   float x = (1080 - w) / 2, y = 30 + std::max(20.0f, (660 - h) * 0.5f);
   p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
-  p.text("Server", x, y + 16, 44, true, theme::brand, 58, Align::Center, w);
+  p.text(data.nativeText("server.title"), x, y + 16, 44, true, theme::brand, 58, Align::Center, w);
   float cy = y + 84;
   for (auto& e : entries) {
     Rect row{x + 30, cy, w - 60, 48};
@@ -751,7 +751,7 @@ void App::drawDialogServers() {
     if (!e.official) {
       Rect del{row.x + row.w - 96, row.y + 8, 84, 32};
       p.rect(del.x, del.y, del.w, del.h, theme::red, 8);
-      p.text("Remove", del.x, del.y, 20, true, theme::mint, 32, Align::Center, del.w, true);
+      p.text(data.nativeText("server.remove"), del.x, del.y, 20, true, theme::mint, 32, Align::Center, del.w, true);
       drawPressOverlay(*this, del, 8);
       if (clicked(del)) {
         play("click");
@@ -762,7 +762,7 @@ void App::drawDialogServers() {
     } else {
       Rect tag{row.x + row.w - 90, row.y + 8, 76, 32};
       p.rect(tag.x, tag.y, tag.w, tag.h, theme::lavender, 8);
-      p.text("Built in", tag.x, tag.y, 18, false, theme::brandBlue, 32, Align::Center, tag.w, true);
+      p.text(data.nativeText("server.builtin"), tag.x, tag.y, 18, false, theme::brandBlue, 32, Align::Center, tag.w, true);
     }
     Rect clickRow{row.x, row.y, row.w - (e.official ? 100 : 106), row.h};
     drawPressOverlay(*this, clickRow, 10);
@@ -775,11 +775,11 @@ void App::drawDialogServers() {
   }
   // Add-server form.
   float fy = cy + 10;
-  p.text("Add a server", x + 30, fy, 26, true, theme::brand, 34);
+  p.text(data.nativeText("server.addTitle"), x + 30, fy, 26, true, theme::brand, 34);
   Rect nf{x + 30, fy + 38, 220, 34};
   Rect uf{x + 260, fy + 38, w - 290 - 130, 34};
-  textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive, false, false, "Name");
-  textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive, false, false, "IP / domain");
+  textField(*this, "srv.name", nf, serverNameInput, 32, 22, theme::input, theme::olive, false, false, data.nativeText("server.namePh"));
+  textField(*this, "srv.url", uf, serverUrlInput, 256, 22, theme::input, theme::olive, false, false, data.nativeText("server.urlPh"));
   if (activeFieldId == "srv.name" || activeFieldId == "srv.url") {
     activeSubmit = [this]() {
       addServer(serverNameInput, serverUrlInput);
@@ -789,7 +789,7 @@ void App::drawDialogServers() {
   }
   Rect add{uf.x + uf.w + 10, uf.y, 120, 34};
   p.rect(add.x, add.y, add.w, add.h, theme::brandBlue, 8);
-  p.text("Add", add.x, add.y, 24, true, theme::mint, 34, Align::Center, add.w);
+  p.text(data.nativeText("server.addButton"), add.x, add.y, 24, true, theme::mint, 34, Align::Center, add.w);
   drawPressOverlay(*this, add, 8);
   if (clicked(add)) {
     addServer(serverNameInput, serverUrlInput);
@@ -798,7 +798,7 @@ void App::drawDialogServers() {
   if (!addServerError.empty()) p.text(addServerError, x + 30, fy + 78, 20, false, theme::red, 26);
   Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
   p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
-  p.text("Close", close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
+  p.text(data.nativeText("server.close"), close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
   drawPressOverlay(*this, close, 8);
   if (clicked(close)) { play("click"); closeDialog(); return; }
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(Rect{x, y, w, h}, mx, my)) closeDialog();
@@ -866,7 +866,7 @@ void App::drawTopBar() {
     Rect sb{10, 0, 190, 30};
     Rect fr{sb.x + 10, sb.y + 3, sb.w - 20, 24};
     p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
-    p.text("Server: " + server.name, fr.x + 6, fr.y, 18, false, theme::barText, 24, Align::Center, fr.w - 12, true);
+    p.text(data.nativeText("server.toast") + server.name, fr.x + 6, fr.y, 18, false, theme::barText, 24, Align::Center, fr.w - 12, true);
     drawPressOverlay(*this, sb, 5);
     if (clicked(sb)) { play("click"); openDialog(Dialog::Servers); }
   } else if (canGoBack()) {

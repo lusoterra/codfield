@@ -37,10 +37,10 @@ void drawSettings(App& app) {
     drawPressOverlay(app, r, 5);
     if (app.clicked(r)) { app.play("click"); fn(); }
   };
-  action(Rect{gx, y, 340, 40}, "Credits", [&app] { app.showToast("Credits are in the README.", 2.0); });
+  action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.showToast("Credits are in the README.", 2.0); });
   action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.showToast("https://godfield.net/privacy", 2.5); });
   y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.showToast("Account deletion is not implemented yet.", 2.5); });
+  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.showToast(app.data.nativeText("settings.deleteAccountToast"), 2.5); });
   y += 40 + 20;
   action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, "Servers", [&app] { app.openDialog(Dialog::Servers); });
   y += 40 + 30;
@@ -48,11 +48,11 @@ void drawSettings(App& app) {
   // Player mods (mods that only change the interface) from the server.
   auto pmods = app.data.playerModsForMenu();
   if (!pmods.empty()) {
-    p.text("Interface mods", gx, y, 28, true, theme::olive, 36);
+    p.text(app.data.nativeText("settings.interfaceMods"), gx, y, 28, true, theme::olive, 36);
     y += 42;
     // Filter long mod lists (deck-building and similar mods) by searching
     // names/ids as you type.
-    textField(app, "settings.modsSearch", Rect{gx, y, 700, 36}, app.modsSearch, 64, 22, theme::input, theme::olive, false, false, "Search mods");
+    textField(app, "settings.modsSearch", Rect{gx, y, 700, 36}, app.modsSearch, 64, 22, theme::input, theme::olive, false, false, app.data.nativeText("settings.searchMods"));
     y += 44;
     std::string mq = toLower(app.modsSearch);
     for (auto& id : pmods) {
@@ -68,7 +68,7 @@ void drawSettings(App& app) {
       Rect row{gx, y, 700, 38};
       p.rect(row.x, row.y, row.w, row.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
       p.text(m->name, row.x + 12, row.y, 24, true, theme::brand, 38, Align::Left, 560, true);
-      std::string state = on ? "On" : "Off";
+      std::string state = on ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off");
       p.text(state, row.x + row.w - 88, row.y, 24, true, on ? theme::green : theme::gray, 38, Align::Center, 76, true);
       drawPressOverlay(app, row, 8);
       if (app.clicked(row)) {

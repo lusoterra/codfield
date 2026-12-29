@@ -38,8 +38,8 @@ void drawHome(App& app) {
   // Connection feedback at the bottom of the page.
   if (!app.authReady) {
     std::string msg;
-    if (app.authFailed) msg = "Server sign-in failed: " + app.authError;
-    else msg = "Connecting...";
+    if (app.authFailed) msg = app.data.nativeText("app.serverSignInFailed") + app.authError;
+    else msg = app.data.nativeText("app.connecting");
     if (!msg.empty()) p.text(msg, 0, 630, 22, true, theme::cream, 28, Align::Center, 1080, true);
   }
 }

@@ -301,7 +301,7 @@ static void drawCatalogPage(App& app, const std::string& catKey, float contentX,
     if (app.hover(r) && r.y >= regionTop - 80 && r.y + 80 <= contentY + 630 + 80) hovered = t.item->id;
   }
   if (tiles.empty()) {
-    p.text("No cards found", contentX + 10, regionTop + 16, 22, false, theme::text, 30);
+    p.text(app.data.nativeText("bible.noCards"), contentX + 10, regionTop + 16, 22, false, theme::text, 30);
   }
   y = regionTop + tilesH + 10 - scroll;
   for (auto& k : notes) {
@@ -375,7 +375,7 @@ void drawBible(App& app) {
   // Card search on catalog pages (also covers cards added by mods).
   if (page != "elements" && page != "curses") {
     Rect sf{cx + cw - 390, cy, 390, 36};
-    textField(app, "bible.search", sf, app.bibleSearch, 64, 22, theme::input, theme::olive, false, false, "Search cards");
+    textField(app, "bible.search", sf, app.bibleSearch, 64, 22, theme::input, theme::olive, false, false, app.data.nativeText("bible.searchCards"));
     if (app.bibleSearch != app.bibleSearchLast) {
       app.bibleSearchLast = app.bibleSearch;
       app.bibleScroll = 0;
