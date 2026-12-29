@@ -45,7 +45,7 @@ class ApiClient {
     std::string lastSig;
     bool inFlight = false;
     uint64_t nextDue = 0;
-    bool gotStatus = false;
+    long lastStatus = 0; // last status delivered to onStatus (0 = none yet)
   };
   struct AuthWaiter { std::function<void(bool, const std::string&)> cb; };
 
@@ -67,6 +67,9 @@ class ApiClient {
   Identity identity_;
 
   bool officialRefreshing_ = false;
+  // Bumped on every server switch; async completions captured against an old
+  // generation must not touch identity/url_ or fire success continuations.
+  uint64_t generation_ = 0;
   std::vector<AuthWaiter> authWaiters_;
   std::vector<PollWatch> polls_;
   int nextWatchId_ = 1;

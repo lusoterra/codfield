@@ -43,6 +43,7 @@ class Network {
   std::unordered_map<int, std::shared_ptr<Watch>> watches_;
   std::atomic<int> nextId_{1};
   std::atomic<int> pending_{0};
+  std::atomic<bool> abortRequests_{false}; // set by shutdown() to unblock curl transfers
   std::mutex pendingMutex_;
   std::condition_variable pendingCv_;
   bool initialized_ = false;

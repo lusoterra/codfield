@@ -24,12 +24,20 @@ void ApiClient::configure(Network* net, ServerEntry server) {
 }
 
 void ApiClient::setServer(ServerEntry server) {
+  generation_++;
   server_ = std::move(server);
   server_.url = normalizeUrl(server_.url);
   url_ = server_.url;
   identity_ = loadIdentity(url_);
   officialRefreshing_ = false;
+  // Fail coalesced auth waiters instead of dropping them silently; in-flight
+  // completions from the old generation check generation_ before acting.
+  auto waiters = std::move(authWaiters_);
   authWaiters_.clear();
+  for (auto& w : waiters) {
+    if (!w.cb) continue;
+    try { w.cb(false, "superseded by server switch"); } catch (...) {}
+  }
   polls_.clear();
 }
 
@@ -63,12 +71,17 @@ void ApiClient::finishOfficialAuth(bool ok, const std::string& err) {
   if (ok && identity_.valid()) saveIdentity(url_, identity_);
   auto waiters = std::move(authWaiters_);
   authWaiters_.clear();
-  for (auto& w : waiters) if (w.cb) w.cb(ok, err);
+  for (auto& w : waiters) {
+    if (!w.cb) continue;
+    try { w.cb(ok, err); } catch (...) {} // one bad waiter must not strand the rest
+  }
 }
 
 void ApiClient::officialSignUp(std::function<void(bool, const std::string&)> done) {
+  uint64_t gen = generation_;
   std::string url = std::string(kFbIdentity) + "/accounts:signUp?key=" + kFbApiKey;
-  net_->request("POST", url, "{\"returnSecureToken\":true}", browserHeaders(true), [this, done](HttpResult res) {
+  net_->request("POST", url, "{\"returnSecureToken\":true}", browserHeaders(true), [this, gen, done](HttpResult res) {
+    if (gen != generation_) { done(false, "superseded by server switch"); return; }
     if (!res.ok()) {
       done(false, res.error.empty() ? ("Sign-up HTTP " + std::to_string(res.status)) : res.error);
       return;
@@ -95,6 +108,7 @@ void ApiClient::officialSignUp(std::function<void(bool, const std::string&)> don
 }
 
 void ApiClient::ensureOfficialToken(std::function<void(bool, const std::string&)> cb) {
+  uint64_t gen = generation_;
   uint64_t now = nowMs();
   if (identity_.valid() && identity_.expiresAt > 0 && now + 60000ULL < identity_.expiresAt) {
     cb(true, "");
@@ -105,7 +119,8 @@ void ApiClient::ensureOfficialToken(std::function<void(bool, const std::string&)
     return;
   }
   officialRefreshing_ = true;
-  auto done = [this, cb](bool ok, const std::string& err) {
+  auto done = [this, gen, cb](bool ok, const std::string& err) {
+    if (gen != generation_) { cb(false, "superseded by server switch"); return; }
     if (ok) { finishOfficialAuth(true, ""); cb(true, ""); }
     else { finishOfficialAuth(false, err); cb(false, err); }
   };
@@ -114,7 +129,8 @@ void ApiClient::ensureOfficialToken(std::function<void(bool, const std::string&)
     std::string body = "grant_type=refresh_token&refresh_token=" + urlEncode(identity_.refresh);
     auto headers = browserHeaders(false);
     headers.push_back("Content-Type: application/x-www-form-urlencoded");
-    net_->request("POST", url, body, headers, [this, done](HttpResult res) {
+    net_->request("POST", url, body, headers, [this, gen, done](HttpResult res) {
+      if (gen != generation_) { done(false, "superseded by server switch"); return; }
       if (res.ok()) {
         try {
           ojson j = ojson::parse(res.body);
@@ -154,11 +170,14 @@ void ApiClient::ensureOfficialToken(std::function<void(bool, const std::string&)
 
 void ApiClient::officialRequest(std::string method, std::string url, std::string body, std::vector<std::string> headers,
                                 JsonCallback cb, bool canRetry) {
-  ensureOfficialToken([this, method, url, body, headers, cb, canRetry](bool ok, const std::string& err) {
+  uint64_t gen = generation_;
+  ensureOfficialToken([this, gen, method, url, body, headers, cb, canRetry](bool ok, const std::string& err) {
     if (!ok) { cb(false, ojson(), err); return; }
+    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
     auto hs = headers;
     hs.push_back("Authorization: Bearer " + identity_.token);
-    net_->request(method, url, body, hs, [this, method, url, body, headers, cb, canRetry](HttpResult res) {
+    net_->request(method, url, body, hs, [this, gen, method, url, body, headers, cb, canRetry](HttpResult res) {
+      if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
       if (res.status == 401 && canRetry) {
         identity_.expiresAt = 1; // force a token refresh
         officialRequest(method, url, body, headers, cb, false);
@@ -238,11 +257,14 @@ std::string ApiClient::firestoreDocUrl(const std::string& path) {
 }
 
 void ApiClient::officialGetDoc(const std::string& path, JsonCallback cb, bool canRetry) {
-  ensureOfficialToken([this, path, cb, canRetry](bool ok, const std::string& err) {
+  uint64_t gen = generation_;
+  ensureOfficialToken([this, gen, path, cb, canRetry](bool ok, const std::string& err) {
     if (!ok) { cb(false, ojson(), err); return; }
+    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
     std::string url = firestoreDocUrl(path);
     auto headers = std::vector<std::string>{"Authorization: Bearer " + identity_.token};
-    net_->request("GET", url, "", headers, [this, path, cb, canRetry](HttpResult res) {
+    net_->request("GET", url, "", headers, [this, gen, path, cb, canRetry](HttpResult res) {
+      if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
       if (res.status == 401 && canRetry) {
         identity_.expiresAt = 1;
         officialGetDoc(path, cb, false);
@@ -270,10 +292,13 @@ void ApiClient::ensureAuth(std::function<void(bool, const std::string&)> cb) {
     ensureOfficialToken(std::move(cb));
     return;
   }
-  auto validate = [this, cb](const Identity& id, bool created) {
+  uint64_t gen = generation_;
+  auto validate = [this, gen, cb](const Identity& id, bool created) {
+    if (gen != generation_) { cb(false, "superseded by server switch"); return; }
     if (!id.valid()) { cb(false, "authentication failed"); return; }
     auto headers = std::vector<std::string>{"Authorization: Bearer " + id.token};
-    net_->request("GET", url_ + "/api/doc?path=status/user_count", "", headers, [this, cb, id, created](HttpResult res) {
+    net_->request("GET", url_ + "/api/doc?path=status/user_count", "", headers, [this, gen, cb, id, created](HttpResult res) {
+      if (gen != generation_) { cb(false, "superseded by server switch"); return; }
       if (res.status == 403 || res.status == 401) {
         if (created) { cb(false, "authentication rejected"); return; }
         identity_ = {};
@@ -291,7 +316,8 @@ void ApiClient::ensureAuth(std::function<void(bool, const std::string&)> cb) {
     validate(identity_, false);
     return;
   }
-  net_->request("POST", url_ + "/api/auth", "{}", {"Content-Type: application/json"}, [this, cb, validate](HttpResult res) mutable {
+  net_->request("POST", url_ + "/api/auth", "{}", {"Content-Type: application/json"}, [this, gen, cb, validate](HttpResult res) mutable {
+    if (gen != generation_) { cb(false, "superseded by server switch"); return; }
     if (!res.ok()) { cb(false, res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error); return; }
     try {
       ojson j = ojson::parse(res.body);
@@ -308,7 +334,9 @@ void ApiClient::getDoc(const std::string& path, JsonCallback cb) {
     officialGetDoc(path, cb, true);
     return;
   }
-  net_->request("GET", url_ + "/api/doc?path=" + urlEncode(path), "", authHeaders(), [cb](HttpResult res) {
+  uint64_t gen = generation_;
+  net_->request("GET", url_ + "/api/doc?path=" + urlEncode(path), "", authHeaders(), [this, gen, cb](HttpResult res) {
+    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
     if (!res.ok()) {
       cb(false, ojson(), res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error);
       return;
@@ -330,7 +358,9 @@ void ApiClient::callFunction(const std::string& action, const ojson& payload, Js
   }
   auto headers = authHeaders();
   headers.push_back("Content-Type: application/json");
-  net_->request("POST", url_ + "/api/functions/" + action, payload.dump(), headers, [cb](HttpResult res) {
+  uint64_t gen = generation_;
+  net_->request("POST", url_ + "/api/functions/" + action, payload.dump(), headers, [this, gen, cb](HttpResult res) {
+    if (gen != generation_) { cb(false, ojson(), "superseded by server switch"); return; }
     if (!res.ok()) {
       std::string msg = res.error.empty() ? res.body : res.error;
       if (msg.empty()) msg = "HTTP " + std::to_string(res.status);
@@ -388,9 +418,10 @@ void ApiClient::poll(uint64_t now) {
       PollWatch& ww = *it;
       ww.inFlight = false;
       ww.nextDue = nowMs() + (uint64_t)ww.intervalMs;
-      if (!ww.gotStatus) {
-        ww.gotStatus = true;
-        if (ww.onStatus) ww.onStatus(ok ? 200 : 500);
+      long status = ok ? 200 : 500;
+      if (status != ww.lastStatus) {
+        ww.lastStatus = status;
+        if (ww.onStatus) ww.onStatus(status);
       }
       if (!ok) return;
       std::string sig;
@@ -404,11 +435,19 @@ void ApiClient::poll(uint64_t now) {
 }
 
 void ApiClient::fetchText(const std::string& path, std::function<void(int, const std::string&)> cb) {
-  net_->request("GET", url_ + path, "", {}, [cb](HttpResult res) { cb((int)res.status, res.body); });
+  uint64_t gen = generation_;
+  net_->request("GET", url_ + path, "", {}, [this, gen, cb](HttpResult res) {
+    if (gen != generation_) { cb(0, ""); return; }
+    cb((int)res.status, res.body);
+  });
 }
 
 void ApiClient::fetchMods(std::function<void(int, const std::string&, const std::string&)> cb) {
-  net_->request("GET", url_ + "/mods.json", "", {}, [cb](HttpResult res) { cb((int)res.status, res.body, ""); });
+  uint64_t gen = generation_;
+  net_->request("GET", url_ + "/mods.json", "", {}, [this, gen, cb](HttpResult res) {
+    if (gen != generation_) { cb(0, "", ""); return; }
+    cb((int)res.status, res.body, "");
+  });
 }
 
 } // namespace gf
