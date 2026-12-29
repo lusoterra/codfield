@@ -109,13 +109,13 @@ bool isItemTargetingCommand(const ItemDef& item) {
     if (item.isPlusAtk) return false;
     static const char* nonTargeting[] = {"cutCost", "revive", "attractDanger"};
     for (auto* a : nonTargeting) if (item.ability == a) return false;
-    return true;
+    return !item.passive;
   }
   if (item.isMiracle()) {
     if (item.isPlusAtk && item.atk == 0) return false;
     static const char* responses[] = {"bounceWeapon", "reflectWeapon", "blockWeapon", "reflectAnything", "bounceMiracle", "reflectMiracle", "blockMiracle"};
     for (auto* a : responses) if (item.ability == a) return false;
-    return true;
+    return !item.passive;
   }
   return false;
 }
@@ -158,7 +158,22 @@ std::string weaponResponseAction(const ItemDef& item, int attackCategoryIndex, c
 }
 
 bool matchesCommandElement(const ItemDef& item, const std::string& attackElement) {
+  return matchesCommandElement(item, attackElement, nullptr, nullptr);
+}
+
+bool matchesCommandElement(const ItemDef& item, const std::string& attackElement,
+                           const ElementDef* candidateElement, const ElementDef* attackElementDef) {
   const std::string& commandElement = item.element;
+  // Mod element relations take precedence over the base element wheel, exactly
+  // as in dogfield models.ts matchesCommandElement.
+  if (!attackElement.empty() && candidateElement) {
+    for (auto& d : candidateElement->defends) if (d == attackElement) return true;
+  }
+  if (attackElementDef && attackElementDef->hasDefendedBy) {
+    if (commandElement.empty()) return false;
+    for (auto& d : attackElementDef->defendedBy) if (d == commandElement) return true;
+    return false;
+  }
   if (attackElement.empty()) return true;
   if (attackElement == "light") return false;
   if (attackElement == "fire") return commandElement == "water" || commandElement == "light";
@@ -178,19 +193,27 @@ bool matchesCard(const std::string& pattern, const ItemDef& card) {
   return false;
 }
 
-bool listsCard(const std::vector<std::string>& patterns, const ItemDef& card) {
+// Reference semantics (dogfield listsCard): no matching pattern -> nullopt;
+// any matching negated pattern -> false; otherwise true. A negated match
+// always wins over a positive one.
+static std::optional<bool> listsCardOpt(const std::vector<std::string>& patterns, const ItemDef& card) {
   bool any = false;
-  bool positive = false;
+  bool negated = false;
   for (auto& raw : patterns) {
     std::string p = raw;
     bool neg = !p.empty() && p[0] == '!';
     if (neg) p.erase(p.begin());
     if (!matchesCard(p, card)) continue;
     any = true;
-    if (!neg) positive = true;
+    if (neg) negated = true;
   }
-  if (!any) return false;
-  return positive;
+  if (!any) return std::nullopt;
+  return !negated;
+}
+
+bool listsCard(const std::vector<std::string>& patterns, const ItemDef& card) {
+  auto r = listsCardOpt(patterns, card);
+  return r.has_value() && *r;
 }
 
 bool isRemovalAction(const std::string& ability) {
@@ -235,7 +258,7 @@ bool canApplyCommand(const std::vector<const ItemDef*>& selected, const ItemDef&
     if (candidate.ability == "filterAtkElement") {
       return selected.empty() || selected.back()->ability == "filterAtkElement";
     }
-    return matchesCommandElement(candidate, element);
+    return matchesCommandElement(candidate, element, ctx.candidateElementDef, ctx.attackElementDef);
   }
 
   if (selected.empty()) return isItemTargetingCommand(candidate);
@@ -245,38 +268,21 @@ bool canApplyCommand(const std::vector<const ItemDef*>& selected, const ItemDef&
     // "*" patterns are about cards played together.
     std::vector<std::string> filtered;
     for (auto& p : candidate.combinesWith) if (p != "*" && p != "!*") filtered.push_back(p);
-    if (!filtered.empty()) {
-      bool has = false, neg = false;
-      for (auto& raw : filtered) {
-        std::string x = raw;
-        bool isNeg = !x.empty() && x[0] == '!';
-        if (isNeg) x.erase(x.begin());
-        if (!matchesCard(x, initial)) continue;
-        has = true;
-        if (!isNeg) neg = true;
-      }
-      if (has) return neg;
-    }
+    auto listed = listsCardOpt(filtered, initial);
+    if (listed.has_value()) return *listed;
     return !candidate.isWeapon() && !nonTarget(candidate.ability);
   }
   if (initial.ability == "sell") {
     return selected.size() == 1 && !ctx.candidateHasSelectionOverlay && candidate.ability != "discard" && candidate.ability != "sacrifice";
   }
-  // Partners: if the candidate says it combines with a selected card, follow that.
-  bool hasPartnerRule = false, partnerPositive = false, partnerNegative = false;
+  // Partners: if the candidate says it combines with a selected card, follow
+  // that. A negated listing for any selected card vetoes the combination.
+  bool partnerPositive = false;
   for (auto* card : selected) {
-    bool has = false, neg = false;
-    for (auto& raw : candidate.combinesWith) {
-      std::string x = raw;
-      bool isNeg = !x.empty() && x[0] == '!';
-      if (isNeg) x.erase(x.begin());
-      if (!matchesCard(x, *card)) continue;
-      has = true;
-      if (!isNeg) neg = true;
-    }
-    if (has) { hasPartnerRule = true; if (neg) partnerPositive = true; else partnerNegative = true; }
+    auto listed = listsCardOpt(candidate.combinesWith, *card);
+    if (listed.has_value() && !*listed) return false;
+    if (listed.has_value() && *listed) partnerPositive = true;
   }
-  if (partnerNegative && !partnerPositive) return false;
   if (partnerPositive && goesAlong(initial, candidate)) return true;
   if (selected.back()->isMiracle() && candidate.ability == "cutCost") return true;
   return candidate.isPlusAtk && initial.isWeapon() && initial.hitRate == 0;

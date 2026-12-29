@@ -21,6 +21,7 @@ struct ItemDef {
   int hitRate = 0;
   int def = 0;
   std::string ability;
+  bool passive = false; // added ability works passively from hand, not a playable command
   int abilityValue = 0;
   std::string curse;
   std::string guardian;

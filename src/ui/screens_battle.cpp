@@ -694,7 +694,7 @@ static CardLabel labelOf(App& app, Battle& b, const HandCardState& card, const I
         out.valid = true; out.text = withValue("def", "def", item.def); out.color = theme::itemColor(d, item);
         return out;
       }
-    } else if ((item.isArmor() || item.isSundry()) && item.atk > 0 && hasAttackValue(b.boardModels(b.board.attackSide), b.attackOverride)) {
+    } else if ((item.isArmor() || item.isSundry()) && item.atk > 0 && hasAttackValue(b.defenseItems(), b.attackOverride)) {
       out.valid = true; out.text = d.attackSummary(item.atk, 0, item.isPlusAtk); out.color = theme::itemColor(d, item);
       return out;
     }

@@ -25,6 +25,8 @@ bool isItemTargetingCommand(const ItemDef& item);
 bool isDirectTargetCommand(const ItemDef& item, bool guardian = false);
 std::string weaponResponseAction(const ItemDef& item, int attackCategoryIndex, const std::string& element);
 bool matchesCommandElement(const ItemDef& item, const std::string& attackElement);
+bool matchesCommandElement(const ItemDef& item, const std::string& attackElement,
+                           const ElementDef* candidateElement, const ElementDef* attackElementDef);
 bool listsCard(const std::vector<std::string>& patterns, const ItemDef& card);
 bool matchesCard(const std::string& pattern, const ItemDef& card);
 bool isRemovalAction(const std::string& ability);
@@ -35,6 +37,9 @@ struct CommandContext {
   std::vector<const ItemDef*> incomingItems;
   bool incomingHasAttackValue = false;
   bool candidateHasSelectionOverlay = false;
+  // Element definitions (from mod content) for element-defense checks.
+  const ElementDef* attackElementDef = nullptr;
+  const ElementDef* candidateElementDef = nullptr;
 };
 
 bool canApplyCommand(const std::vector<const ItemDef*>& selected, const ItemDef& candidate, const CommandContext& ctx);

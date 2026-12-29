@@ -209,6 +209,9 @@ class Battle {
   bool canChoose(const HandCardState& card) const;
   std::vector<const ItemDef*> chosenModels() const;
   std::vector<const ItemDef*> boardModels(int side) const;
+  // Attack-side models with a leading callPhenomenon trigger stripped: the
+  // trigger card does not count once the phenomenon card is on the board.
+  std::vector<const ItemDef*> defenseItems() const;
   HandCardState* findCardByKey(int key);
   const HandCardState* findCardByKey(int key) const;
   void toggleCard(int handKey);

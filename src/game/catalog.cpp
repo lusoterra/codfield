@@ -1,6 +1,8 @@
 #include "game/catalog.h"
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -12,8 +14,33 @@ static std::string jstr(const ojson& j, const char* key, const std::string& def 
   if (j.is_object() && j.contains(key) && j[key].is_string()) return j[key].get<std::string>();
   return def;
 }
+// Validates a JSON number as an int the way dogfield decode.ts does: only
+// integral values within int range count, everything else falls back.
+// (Raw get<int>() silently wraps on overflow and truncates fractions.)
+static bool toValidInt(const ojson& v, int& out) {
+  if (v.is_number_integer()) {
+    long long x = v.get<long long>();
+    if (x < INT_MIN || x > INT_MAX) return false;
+    out = (int)x;
+    return true;
+  }
+  if (v.is_number_unsigned()) {
+    unsigned long long x = v.get<unsigned long long>();
+    if (x > (unsigned long long)INT_MAX) return false;
+    out = (int)x;
+    return true;
+  }
+  if (v.is_number_float()) {
+    double d = v.get<double>();
+    if (!std::isfinite(d) || std::floor(d) != d || d < (double)INT_MIN || d > (double)INT_MAX) return false;
+    out = (int)d;
+    return true;
+  }
+  return false;
+}
 static int jint(const ojson& j, const char* key, int def = 0) {
-  if (j.is_object() && j.contains(key) && j[key].is_number()) return j[key].get<int>();
+  int out;
+  if (j.is_object() && j.contains(key) && toValidInt(j[key], out)) return out;
   return def;
 }
 static bool jbool(const ojson& j, const char* key, bool def = false) {
@@ -68,7 +95,10 @@ Rules baseRules(const std::string& mode) {
 Rules parseRules(const ojson& j, const Rules& fb) {
   Rules r = fb;
   if (!j.is_object()) return r;
-  auto geti = [&](const char* k, int& dst) { if (j.contains(k) && j[k].is_number()) dst = j[k].get<int>(); };
+  auto geti = [&](const char* k, int& dst) {
+    int v;
+    if (j.contains(k) && toValidInt(j[k], v)) dst = v;
+  };
   geti("startingHp", r.startingHp); geti("startingMp", r.startingMp); geti("startingCp", r.startingCp);
   geti("maxHp", r.maxHp); geti("maxMp", r.maxMp); geti("maxCp", r.maxCp);
   geti("initialItems", r.initialItems); geti("maxItems", r.maxItems);
@@ -82,8 +112,12 @@ Rules parseRules(const ojson& j, const Rules& fb) {
   geti("mpAttackMultiplier", r.mpAttackMultiplier); geti("doubleAttackStrikes", r.doubleAttackStrikes);
   geti("counterMultiplier", r.counterMultiplier); geti("dyingAttack", r.dyingAttack); geti("dyingHitRate", r.dyingHitRate);
   if (j.contains("tiebreakValues") && j["tiebreakValues"].is_array()) {
-    r.tiebreakValues.clear();
-    for (auto& v : j["tiebreakValues"]) if (v.is_number()) r.tiebreakValues.push_back(v.get<int>());
+    std::vector<int> vals;
+    for (auto& v : j["tiebreakValues"]) {
+      int x;
+      if (toValidInt(v, x)) vals.push_back(x);
+    }
+    if (!vals.empty()) r.tiebreakValues = vals;
   }
   if (j.contains("diseases") && j["diseases"].is_array()) {
     r.diseases.clear();
@@ -153,6 +187,7 @@ void GameData::rebuildBaseCatalog() {
   auto setAbility = [&](ItemDef& c, const std::string& ability) {
     auto it = abilities_.find(ability);
     c.ability = (it != abilities_.end() && !it->second.base.empty()) ? it->second.base : ability;
+    c.passive = it != abilities_.end() && it->second.passive;
   };
   auto categoryOf = [&](const std::string& key) -> const CategoryDef* {
     for (auto& c : categories_) if (c.key == key) return &c;
@@ -181,7 +216,10 @@ void GameData::rebuildBaseCatalog() {
     c.cost = jint(row, "cost");
     c.giftRate = jint(row, "giftRate");
     c.appearanceRate = jint(row, "appearanceRate");
-    c.guardianAttackRate = row.contains("guardianAttackRate") ? jint(row, "guardianAttackRate") : jint(row, "guardianActionRate");
+    {
+      int rate = jint(row, "guardianAttackRate");
+      c.guardianAttackRate = rate != 0 ? rate : jint(row, "guardianActionRate");
+    }
     c.targeted = jbool(row, "targeted");
     c.combinesWith = jstrs(row, "combinesWith");
     c.defendsAgainst = jstrs(row, "defendsAgainst");
@@ -260,10 +298,11 @@ void GameData::setMods(const ojson& modsJson) {
   auto parseModeIndex = [](const std::string& base) { return base == "training" ? 0 : base == "private" ? 1 : base == "duel" ? 2 : 0; };
   if (modsJson.contains("categories") && modsJson["categories"].is_object()) {
     for (auto it = modsJson["categories"].begin(); it != modsJson["categories"].end(); ++it) {
+      if (category(it.key())) continue; // never duplicate a registered category
       std::string base = jstr(it.value(), "base");
-      int idx = 0;
-      for (auto& c : categories_) if (c.key == base) idx = c.index;
-      categories_.push_back({it.key(), idx, base, jstr(it.value(), "mod")});
+      const CategoryDef* baseDef = category(base);
+      if (!baseDef) continue; // unknown base: skip rather than invent index 0
+      categories_.push_back({it.key(), baseDef->index, base, jstr(it.value(), "mod")});
     }
   }
   if (modsJson.contains("curses") && modsJson["curses"].is_object()) {
@@ -313,7 +352,8 @@ void GameData::setMods(const ojson& modsJson) {
       if (m.contains("matchmaking") && m["matchmaking"].is_object()) {
         const ojson& mm = m["matchmaking"];
         if (mm.contains("rated") && mm["rated"].is_boolean()) mi.rated = mm["rated"].get<bool>();
-        if (mm.contains("waitSeconds") && mm["waitSeconds"].is_number()) mi.waitSeconds = mm["waitSeconds"].get<int>();
+        int ws;
+        if (mm.contains("waitSeconds") && toValidInt(mm["waitSeconds"], ws)) mi.waitSeconds = ws;
       }
       modes_.push_back(mi);
     }
@@ -515,6 +555,7 @@ void GameData::applySetup() {
     auto setAbilityFn = [&](const std::string& ability) {
       auto it = abilities_.find(ability);
       card->ability = (it != abilities_.end() && !it->second.base.empty()) ? it->second.base : ability;
+      card->passive = it != abilities_.end() && it->second.passive;
     };
     if (f.contains("name") && f["name"].is_string()) card->name = f["name"].get<std::string>();
     if (f.contains("imageName") && f["imageName"].is_string()) card->imageName = f["imageName"].get<std::string>();
@@ -556,8 +597,13 @@ void GameData::applySetup() {
       if (!lit->second.is_object() || !lit->second.contains("cards") || !lit->second["cards"].is_object()) continue;
       const ojson& cards = lit->second["cards"];
       for (auto it = cards.begin(); it != cards.end(); ++it) {
-        if (!it.value().is_object() || !it.value().contains("name") || !it.value()["name"].is_string()) continue;
-        for (auto& c : catalog_) if (c.key == it.key()) { c.name = it.value()["name"].get<std::string>(); break; }
+        // Real mod locales map card key -> name string directly (mods.ts).
+        std::string name;
+        if (it.value().is_string()) name = it.value().get<std::string>();
+        else if (it.value().is_object() && it.value().contains("name") && it.value()["name"].is_string())
+          name = it.value()["name"].get<std::string>();
+        else continue;
+        for (auto& c : catalog_) if (c.key == it.key()) { c.name = name; break; }
       }
     }
   }

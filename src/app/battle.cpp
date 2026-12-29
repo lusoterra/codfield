@@ -461,6 +461,12 @@ std::vector<const ItemDef*> Battle::boardModels(int side) const {
   return out;
 }
 
+std::vector<const ItemDef*> Battle::defenseItems() const {
+  auto out = boardModels(board.attackSide);
+  if (out.size() >= 2 && out[0]->ability == "callPhenomenon") out.erase(out.begin());
+  return out;
+}
+
 
 // ---------------------------------------------------------------- lifecycle & snapshots
 
@@ -755,6 +761,7 @@ void Battle::startTurn() {
   FighterState* target = board.badgeFighter[other] >= 0 ? fighter(board.badgeFighter[other]) : nullptr;
   bool isOffer = !board.cards[other].empty();
   bool isDefense = target != nullptr && !isOffer;
+  bool purchase = target != nullptr && isOffer;
   FighterState* expected = isDefense ? target : attacker;
   if (!expected) expected = fighter(attackTurnPlayerId);
   if (!expected || expected != sf) {
@@ -771,7 +778,7 @@ void Battle::startTurn() {
   chosenKeys.clear();
   aimFighter = -1;
   hasExchange = false;
-  if (isOffer) {
+  if (purchase) {
     board.hasGuardian = false;
     board.guardian.clear();
     board.cards[attackSide].clear();
@@ -783,7 +790,7 @@ void Battle::startTurn() {
   if (isDefense) {
     hasTrade = false;
     phase = BattlePhase::Defense;
-    incomingItems = boardModels(attackSide);
+    incomingItems = defenseItems();
     incomingAttackValue = serverAttack ? serverAttack->atk : 0;
     incomingHitRate = serverAttack ? serverAttack->hitRate : 0;
     incomingHasAttack = hasAttackValue(incomingItems, incomingAttackValue);
@@ -877,8 +884,11 @@ bool Battle::fits(const std::vector<int>& kept, const HandCardState& card) {
   if (phase == BattlePhase::Defense) {
     ctx.defense = true;
     ctx.hasFlashCurse = self() && self()->hasCurse("flash");
-    ctx.incomingItems = boardModels(board.attackSide);
+    ctx.incomingItems = defenseItems();
     ctx.incomingHasAttackValue = hasAttackValue(ctx.incomingItems, incomingAttackValue);
+    std::string atkElement = getAttackElement(ctx.incomingItems);
+    ctx.attackElementDef = atkElement.empty() ? nullptr : app.data.element(atkElement);
+    ctx.candidateElementDef = cand->element.empty() ? nullptr : app.data.element(cand->element);
   } else {
     ctx.defense = false;
     ctx.candidateHasSelectionOverlay = card.used;
@@ -902,8 +912,11 @@ bool Battle::canChoose(const HandCardState& card) const {
   if (phase == BattlePhase::Defense) {
     ctx.defense = true;
     ctx.hasFlashCurse = self() && self()->hasCurse("flash");
-    ctx.incomingItems = boardModels(board.attackSide);
+    ctx.incomingItems = defenseItems();
     ctx.incomingHasAttackValue = hasAttackValue(ctx.incomingItems, incomingAttackValue);
+    std::string atkElement = getAttackElement(ctx.incomingItems);
+    ctx.attackElementDef = atkElement.empty() ? nullptr : app.data.element(atkElement);
+    ctx.candidateElementDef = cand->element.empty() ? nullptr : app.data.element(cand->element);
   } else {
     ctx.defense = false;
     ctx.candidateHasSelectionOverlay = card.used;

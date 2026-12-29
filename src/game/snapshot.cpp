@@ -1,8 +1,35 @@
 #include "game/model.h"
 
+#include <climits>
+#include <cmath>
 #include <string>
 
 namespace gf {
+
+// Mirrors dogfield decode.ts integer(): only integral numbers within int
+// range decode, everything else falls back. Raw get<int>() truncates
+// fractions and wraps out-of-range values into unrelated numbers.
+static bool toValidInt(const ojson& v, int& out) {
+  if (v.is_number_integer()) {
+    long long x = v.get<long long>();
+    if (x < INT_MIN || x > INT_MAX) return false;
+    out = (int)x;
+    return true;
+  }
+  if (v.is_number_unsigned()) {
+    unsigned long long x = v.get<unsigned long long>();
+    if (x > (unsigned long long)INT_MAX) return false;
+    out = (int)x;
+    return true;
+  }
+  if (v.is_number_float()) {
+    double d = v.get<double>();
+    if (!std::isfinite(d) || std::floor(d) != d || d < (double)INT_MIN || d > (double)INT_MAX) return false;
+    out = (int)d;
+    return true;
+  }
+  return false;
+}
 
 static std::string s(const ojson& j, const char* k, const std::string& def = "") {
   if (j.is_object() && j.contains(k) && j[k].is_string()) return j[k].get<std::string>();
@@ -13,11 +40,13 @@ static std::optional<std::string> os(const ojson& j, const char* k) {
   return std::nullopt;
 }
 static int i(const ojson& j, const char* k, int def = 0) {
-  if (j.is_object() && j.contains(k) && j[k].is_number()) return j[k].get<int>();
+  int out;
+  if (j.is_object() && j.contains(k) && toValidInt(j[k], out)) return out;
   return def;
 }
 static std::optional<int> oi(const ojson& j, const char* k) {
-  if (j.is_object() && j.contains(k) && j[k].is_number()) return j[k].get<int>();
+  int out;
+  if (j.is_object() && j.contains(k) && toValidInt(j[k], out)) return out;
   return std::nullopt;
 }
 static bool b(const ojson& j, const char* k, bool def = false) {
@@ -46,7 +75,10 @@ AttackCommand decodeAttackCommand(const ojson& j) {
   c.playerId = i(j, "playerId");
   c.guardian = os(j, "guardian");
   if (j.is_object() && j.contains("itemModelIds") && j["itemModelIds"].is_array()) {
-    for (auto& v : j["itemModelIds"]) if (v.is_number()) c.itemModelIds.push_back(v.get<int>());
+    for (auto& v : j["itemModelIds"]) {
+      int x;
+      if (toValidInt(v, x)) c.itemModelIds.push_back(x);
+    }
   }
   c.atk = i(j, "atk");
   c.hitRate = i(j, "hitRate");
