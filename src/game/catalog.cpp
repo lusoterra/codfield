@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 
 #include "util.h"
 
@@ -425,16 +426,24 @@ void GameData::refreshPlayerChoice() {
 }
 
 bool GameData::isWanted(const std::string& id) const {
-  for (auto& x : playerMods_) if (x == id) return true;
-  auto* m = mod(id);
-  if (m && !m->isListed && m->chosenBy == "player") {
-    for (auto& other : mods_) {
-      for (auto& req : other.requiresMods) {
-        if (req == id && isWanted(other.id)) return true;
+  // Unlisted player mods are wanted when a wanted mod requires them. Malformed
+  // server mods data can contain requires-cycles, so track visited mods to
+  // keep the recursion bounded instead of overflowing the stack.
+  std::set<std::string> visited;
+  std::function<bool(const std::string&)> want = [&](const std::string& cur) -> bool {
+    if (!visited.insert(cur).second) return false;
+    for (auto& x : playerMods_) if (x == cur) return true;
+    auto* m = mod(cur);
+    if (m && !m->isListed && m->chosenBy == "player") {
+      for (auto& other : mods_) {
+        for (auto& req : other.requiresMods) {
+          if (req == cur && want(other.id)) return true;
+        }
       }
     }
-  }
-  return false;
+    return false;
+  };
+  return want(id);
 }
 
 bool GameData::isModOn(const std::string& id, const RoomSetup& setup) const {

@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 namespace gf {
@@ -18,33 +20,60 @@ static int hexVal(char c) {
 
 std::optional<Color> Color::parse(std::string_view s) {
   if (s.empty()) return std::nullopt;
+  auto clamp01 = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
   if (s[0] == '#') {
-    std::string h(s.substr(1));
-    if (h.size() == 3) h = std::string{h[0], h[0], h[1], h[1], h[2], h[2]};
-    if (h.size() == 6) {
-      int r = hexVal(h[0]) * 16 + hexVal(h[1]);
-      int g = hexVal(h[2]) * 16 + hexVal(h[3]);
-      int b = hexVal(h[4]) * 16 + hexVal(h[5]);
-      if (r < 0 || g < 0 || b < 0) return std::nullopt;
-      return Color(r / 255.f, g / 255.f, b / 255.f, 1);
-    }
-    return std::nullopt;
+    std::string_view h = s.substr(1);
+    // Expand #RGB / #RGBA to #RRGGBB / #RRGGBBAA; validate every nibble.
+    std::string x;
+    if (h.size() == 3 || h.size() == 4) {
+      for (char c : h) { if (hexVal(c) < 0) return std::nullopt; x += c; x += c; }
+    } else if (h.size() == 6 || h.size() == 8) {
+      for (char c : h) if (hexVal(c) < 0) return std::nullopt;
+      x = std::string(h);
+    } else return std::nullopt;
+    auto pair = [&](size_t i) { return (hexVal(x[i]) * 16 + hexVal(x[i + 1])) / 255.f; };
+    float a = x.size() == 8 ? pair(6) : 1.0f;
+    return Color(pair(0), pair(2), pair(4), a);
   }
   if (s == "white") return Color(1, 1, 1, 1);
   if (s == "black") return Color(0, 0, 0, 1);
   if (s == "transparent") return Color(0, 0, 0, 0);
   if (s.rfind("rgb(", 0) == 0 || s.rfind("rgba(", 0) == 0) {
-    int vals[4] = {0, 0, 0, 255};
-    int n = 0;
+    // CSS rgb()/rgba(): channels are numbers (0-255) or percentages, alpha is
+    // a number (0-1) or percentage. Anything unparsable is rejected outright.
+    std::vector<std::string> toks;
     std::string cur;
-    for (size_t i = s.find('(') + 1; i < s.size() && n < 4; i++) {
+    for (size_t i = s.find('(') + 1; i < s.size(); i++) {
       char c = s[i];
-      if (c == ',' || c == ')' || c == ' ' || c == '/') {
-        if (!cur.empty()) { vals[n++] = std::atoi(cur.c_str()); cur.clear(); }
+      if (c == ',' || c == ')' || c == ' ' || c == '/' || c == '\t') {
+        if (!cur.empty()) { toks.push_back(cur); cur.clear(); }
         if (c == ')') break;
       } else cur += c;
     }
-    return Color(vals[0] / 255.f, vals[1] / 255.f, vals[2] / 255.f, vals[3] / 255.f);
+    if (toks.size() < 3 || toks.size() > 4) return std::nullopt;
+    auto num = [](const std::string& t0, bool& pct, float& v) -> bool {
+      std::string t = t0;
+      pct = !t.empty() && t.back() == '%';
+      if (pct) t.pop_back();
+      try {
+        size_t used = 0;
+        v = std::stof(t, &used);
+        if (used != t.size()) return false;
+      } catch (...) { return false; }
+      return std::isfinite(v);
+    };
+    float out[4] = {0, 0, 0, 1};
+    for (int i = 0; i < 3; i++) {
+      bool pct; float v;
+      if (!num(toks[i], pct, v)) return std::nullopt;
+      out[i] = clamp01(pct ? v / 100.0f : v / 255.0f);
+    }
+    if (toks.size() == 4) {
+      bool pct; float v;
+      if (!num(toks[3], pct, v)) return std::nullopt;
+      out[3] = clamp01(pct ? v / 100.0f : v);
+    }
+    return Color(out[0], out[1], out[2], out[3]);
   }
   return std::nullopt;
 }
@@ -60,10 +89,23 @@ uint64_t nowMs() {
 void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 std::string trim(std::string_view s) {
+  // Trim ASCII whitespace plus the multi-byte spaces U+00A0 (C2 A0) and
+  // U+3000 (E3 80 80). Matching single bytes here would corrupt UTF-8:
+  // 0xE3/E3-anything is the lead byte of whole CJK blocks.
   size_t a = 0, b = s.size();
-  auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' || c == 0xE3; };
-  while (a < b && isSpace((unsigned char)s[a])) a++;
-  while (b > a && isSpace((unsigned char)s[b - 1])) b--;
+  auto isAsciiSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; };
+  while (a < b) {
+    if (isAsciiSpace((unsigned char)s[a])) { a++; continue; }
+    if (b - a >= 3 && (unsigned char)s[a] == 0xE3 && (unsigned char)s[a + 1] == 0x80 && (unsigned char)s[a + 2] == 0x80) { a += 3; continue; }
+    if (b - a >= 2 && (unsigned char)s[a] == 0xC2 && (unsigned char)s[a + 1] == 0xA0) { a += 2; continue; }
+    break;
+  }
+  while (b > a) {
+    if (isAsciiSpace((unsigned char)s[b - 1])) { b--; continue; }
+    if (b - a >= 3 && (unsigned char)s[b - 3] == 0xE3 && (unsigned char)s[b - 2] == 0x80 && (unsigned char)s[b - 1] == 0x80) { b -= 3; continue; }
+    if (b - a >= 2 && (unsigned char)s[b - 2] == 0xC2 && (unsigned char)s[b - 1] == 0xA0) { b -= 2; continue; }
+    break;
+  }
   return std::string(s.substr(a, b - a));
 }
 
@@ -94,10 +136,12 @@ bool isWideCodepoint(uint32_t cp) {
 }
 
 int textWidthUnits(std::string_view s) {
+  // Matches dogfield getUserNameWidth: the limit counts UTF-16 code units,
+  // each worth 2 columns unless ASCII. Astral characters are two units (4).
   int w = 0;
   for (size_t i = 0; i < s.size();) {
     uint32_t cp; i += decodeUtf8(s, i, cp);
-    w += isWideCodepoint(cp) ? 2 : 1;
+    w += cp <= 0x7F ? 1 : (cp <= 0xFFFF ? 2 : 4);
   }
   return w;
 }
@@ -139,13 +183,30 @@ std::string readFile(const std::string& path, bool* ok) {
   if (ok) *ok = true;
   return ss.str();
 }
-bool writeFile(const std::string& path, std::string_view data) {
+bool writeFile(const std::string& path, std::string_view data, int mode) {
+  // Write to a temp file in the same directory, then rename over the target.
+  // A crash or kill mid-write can never leave a truncated config/identity
+  // file behind, and `mode` applies before the file becomes visible.
   std::filesystem::path p(path);
   if (p.has_parent_path()) ensureDir(p.parent_path().string());
-  std::ofstream f(path, std::ios::binary | std::ios::trunc);
-  if (!f) return false;
-  f.write(data.data(), (std::streamsize)data.size());
-  return (bool)f;
+  std::string tmp = path + ".tmp";
+  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode >= 0 ? (mode_t)mode : 0666);
+  if (fd < 0) return false;
+  if (mode >= 0) ::fchmod(fd, (mode_t)mode);
+  size_t off = 0;
+  bool ok = true;
+  while (off < data.size()) {
+    ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+    if (n <= 0) { ok = false; break; }
+    off += (size_t)n;
+  }
+  if (ok && ::fsync(fd) != 0) ok = false;
+  if (::close(fd) != 0) ok = false;
+  if (!ok) { ::unlink(tmp.c_str()); return false; }
+  std::error_code ec;
+  std::filesystem::rename(tmp, path, ec);
+  if (ec) { ::unlink(tmp.c_str()); return false; }
+  return true;
 }
 std::string pathJoin(const std::string& a, const std::string& b) {
   if (a.empty()) return b;

@@ -5,6 +5,13 @@ namespace gf {
 
 class Audio {
  public:
+  Audio() = default;
+  Audio(const Audio&) = delete;
+  Audio& operator=(const Audio&) = delete;
+  Audio(Audio&&) = delete;
+  Audio& operator=(Audio&&) = delete;
+  ~Audio() { shutdown(); }
+
   bool init(const std::string& assetsRoot);
   void shutdown();
   void setVolume(int volume, bool muted);

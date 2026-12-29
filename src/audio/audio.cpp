@@ -11,6 +11,7 @@
 namespace gf {
 
 bool Audio::init(const std::string& assetsRoot) {
+  if (engine_) shutdown();
   root_ = assetsRoot;
   auto* engine = new ma_engine();
   ma_engine_config cfg = ma_engine_config_init();

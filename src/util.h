@@ -38,7 +38,6 @@ std::string trim(std::string_view s);
 std::vector<std::string> splitUtf8(std::string_view s);
 bool isWideCodepoint(uint32_t cp);
 int textWidthUnits(std::string_view s); // original getUserNameWidth: wide characters count as 2
-std::string utf8(std::string_view s);  // validates / passthrough
 std::string toLower(std::string s);
 std::string urlEncode(std::string_view s);
 std::string homeDir();
@@ -47,7 +46,9 @@ std::string dataDir();
 std::string cacheDir();
 bool ensureDir(const std::string& path);
 std::string readFile(const std::string& path, bool* ok = nullptr);
-bool writeFile(const std::string& path, std::string_view data);
+// Atomically writes `data` to `path` (temp file + rename). When mode >= 0 the
+// file is created with exactly those permissions before it becomes visible.
+bool writeFile(const std::string& path, std::string_view data, int mode = -1);
 std::string pathJoin(const std::string& a, const std::string& b);
 
 } // namespace gf
