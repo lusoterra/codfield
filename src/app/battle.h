@@ -34,11 +34,23 @@ struct Task {
     void return_void() {}
     void unhandled_exception();
   };
-  std::coroutine_handle<promise_type> h;
+  std::coroutine_handle<promise_type> h{};
   Task(std::coroutine_handle<promise_type> handle) : h(handle) {}
   Task(Task&& o) noexcept : h(o.h) { o.h = nullptr; }
   Task(const Task&) = delete;
-  ~Task() {}
+  Task& operator=(Task&& o) noexcept {
+    if (this != &o) {
+      if (h) h.destroy();
+      h = o.h;
+      o.h = nullptr;
+    }
+    return *this;
+  }
+  Task& operator=(const Task&) = delete;
+  // Sole ownership: destroying the Task destroys the coroutine frame. Without
+  // this every completed event coroutine (and every restarted playback loop)
+  // leaked its frame for the life of the process.
+  ~Task() { if (h) h.destroy(); }
   struct Awaiter {
     std::coroutine_handle<promise_type> h;
     bool await_ready() const noexcept { return !h || h.done(); }
@@ -277,6 +289,7 @@ class Battle {
   void pushHandCard(const ItemSlot& slot);
   void arrangeHand(bool keepOrder = false);
   void settleChosen(int commandCardId);
+  void settleOwnCard(int slotId, int commandCardId);
   const ItemDef& slotModel(const ItemSlot& slot) const;
   const ItemDef& model(int id) const;
   void addBoardCard(int side, const BoardCardState& card);
@@ -310,6 +323,7 @@ class Battle {
 
   // Director event handlers (implemented in battle.cpp).
   Task playEvent(const BattleEvent& ev);
+  Task dispatchPlayEvent(const BattleEvent& ev);
   Task evStartGame(const BattleEvent& ev);
   Task evGift(const BattleEvent& ev);
   Task evNextTurn(const BattleEvent& ev);

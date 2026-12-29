@@ -1,6 +1,7 @@
 #include "app/battle.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <numeric>
@@ -55,7 +56,11 @@ double Battle::now() const { return (double)app.frameNow; }
 
 int Battle::paced(int ms) const {
   const Rules& r = app.data.rules();
-  return (int)std::lround(ms * r.animationPercent / 100.0);
+  // animationPercent comes from server rules; multiply in double and clamp
+  // so a huge value cannot overflow int or stall playback unboundedly.
+  double v = (double)ms * (double)r.animationPercent / 100.0;
+  if (!std::isfinite(v) || v < 0) return 0;
+  return (int)std::min(60000.0, (double)std::lround(v));
 }
 
 void Battle::playSfx(const std::string& name) { app.audio.play(name); }
@@ -282,10 +287,64 @@ void Battle::arrangeHand(bool keepOrder) {
 }
 
 void Battle::settleChosen(int commandCardId) {
-  // Mark the chosen cards away; the authoritative snapshot is reconciled at the end of the snapshot.
+  // Port of dogfield hand.settle(): chosen cards leave the hand unless they
+  // are miracles of a non-removal command (those stay, marked used, at the
+  // end). Removed cards leave an empty place behind, except discarded cards
+  // and sold non-first cards. commandCardId 0 means "no command card".
+  std::string ability;
+  if (commandCardId != 0) {
+    for (auto& c : hand) {
+      if (c.id == commandCardId) {
+        if (const ItemDef* m = shownModel(c)) ability = m->ability;
+        break;
+      }
+    }
+  }
+  bool keepsMiracles = !(ability == "discard" || ability == "sacrifice" || ability == "sell");
+  const Rules& r = app.data.rules();
+  std::vector<HandCardState> cards = hand;
+  std::vector<int> order;
+  for (auto& c : hand) order.push_back(c.key);
+  for (size_t i = 0; i < order.size(); i++) {
+    auto it = std::find_if(cards.begin(), cards.end(), [&](const HandCardState& c) { return c.key == order[i]; });
+    if (it == cards.end() || !it->chosen) continue;
+    HandCardState card = *it;
+    const ItemDef* shown = shownModel(card);
+    if (shown && shown->isMiracle() && keepsMiracles) {
+      if (!card.used) {
+        card.used = true;
+        card.chosen = false;
+        cards.erase(it);
+        cards.push_back(card);
+      } else {
+        it->chosen = false;
+      }
+      if ((int)cards.size() >= r.maxItems) continue;
+    } else {
+      cards.erase(it);
+      if (ability == "discard" || (ability == "sell" && card.id != commandCardId)) continue;
+    }
+    HandCardState empty;
+    empty.key = ++cardKeySeq;
+    empty.place = (int)i;
+    empty.enteredAt = now();
+    size_t pos = std::min(i, cards.size());
+    cards.insert(cards.begin() + (long)pos, empty);
+  }
+  hand = std::move(cards);
   for (auto& c : hand) c.chosen = false;
   if (hasTrade) tradeCard.chosen = false;
   chosenKeys.clear();
+}
+
+void Battle::settleOwnCard(int slotId, int commandCardId) {
+  bool own = false;
+  for (auto& c : hand) {
+    if (c.id == slotId && c.id != 0) { c.chosen = true; own = true; }
+  }
+  if (!own) return;
+  settleChosen(commandCardId);
+  arrangeHand();
 }
 
 void Battle::takeInHand(FighterState& f, const ItemSlot& slot) {
@@ -489,6 +548,12 @@ Battle::Battle(App& a, const GameState& game, const std::string& uid, const std:
     fighters.push_back(f);
   }
   lastReceived = game;
+  if (game.updateCount <= 0) {
+    // Pre-start room snapshot: fighters only, no turn is started until the
+    // first real snapshot arrives (mirrors the web client's constructor).
+    lastUpdateCount = 0;
+    return;
+  }
   bool freshStart = game.updateCount <= 1 && !game.events.empty() && !game.isOver;
   if (freshStart) {
     lastUpdateCount = game.updateCount;
@@ -552,6 +617,7 @@ void Battle::tick(uint64_t nowMs) {
 void Battle::startPlayback() {
   if (closed_ || isPlaying_) return;
   isPlaying_ = true;
+  withdrawCommand(); // a new snapshot's events start from a clean command state
   playbackTask_.reset();
   playbackTask_ = std::make_unique<Task>(playLoop());
   playbackTask_->h.resume();
@@ -583,7 +649,13 @@ Task Battle::playLoop() {
 
 void Battle::receive(const GameState& game) {
   if (closed_) return;
-  if (game.updateCount <= lastUpdateCount) { lastReceived = game; return; }
+  // Mirrors the web client's receive(): stale snapshots are ignored entirely,
+  // bot flags sync from every snapshot, and an equal snapshot is a no-op.
+  if (game.updateCount < lastUpdateCount) return;
+  for (auto& p : game.players) {
+    if (FighterState* f = fighter(p.id)) f->isBot = p.isBot;
+  }
+  if (game.updateCount == lastUpdateCount) return;
   lastReceived = game;
   if (game.updateCount == lastUpdateCount + 1 && !game.events.empty()) {
     lastUpdateCount = game.updateCount;
@@ -596,6 +668,7 @@ void Battle::receive(const GameState& game) {
   timers_.clear();
   queue_.clear();
   effects.clear();
+  playbackTask_.reset();
   isPlaying_ = false;
   phase = BattlePhase::None;
   hasTrade = false;
@@ -1057,10 +1130,10 @@ void Battle::submit() {
     command["cp"] = exchangeCp;
   }
   if (!defending && aimFighter >= 0) command["targetPlayerId"] = aimFighter;
-  // Locally clear the command area; the snapshot events show the outcome.
-  for (auto& c : hand) c.chosen = false;
-  tradeCard.chosen = false;
-  chosenKeys.clear();
+  // Settle the played cards out of the hand locally (miracles stay used);
+  // the snapshot events then show the outcome on top of the settled hand.
+  settleChosen(itemIds.empty() ? 0 : itemIds[0]);
+  if (!itemIds.empty()) arrangeHand();
   if (defending) {
     clearSide(1 - board.attackSide);
   } else {
@@ -1103,6 +1176,44 @@ Task Battle::waitForDefense(FighterState* f) {
 }
 
 Task Battle::playEvent(const BattleEvent& ev) {
+  // Mods can name the prophet an event is about via shownPlayerId: badge that
+  // fighter on the target side for the duration of the handler (the web
+  // client's showing()), then restore the previous badge.
+  int shownId = 0;
+  if (ev.data.is_object() && ev.data.contains("shownPlayerId")) {
+    const ojson& v = ev.data["shownPlayerId"];
+    if (v.is_number_integer()) shownId = (int)v.get<long long>();
+    else if (v.is_number_unsigned()) shownId = (int)v.get<unsigned long long>();
+    else if (v.is_number_float()) {
+      double d = v.get<double>();
+      if (std::isfinite(d) && std::floor(d) == d && d >= INT_MIN && d <= INT_MAX) shownId = (int)d;
+    }
+  }
+  FighterState* shown = shownId != 0 ? fighter(shownId) : nullptr;
+  if (!shown) {
+    co_await dispatchPlayEvent(ev);
+    co_return;
+  }
+  int side = 1 - board.attackSide;
+  FighterState* atk = attackerFighter();
+  bool shownIsAttacker = atk && shown->id == atk->id;
+  int wantBadge = shownIsAttacker ? -1 : shown->id;
+  if (board.badgeFighter[side] == wantBadge) {
+    co_await dispatchPlayEvent(ev);
+    co_return;
+  }
+  int savedBadge = board.badgeFighter[side];
+  int savedCover = board.badgeCover[side];
+  double savedSince = board.badgeCoverSince[side];
+  setBadge(side, wantBadge, wantBadge >= 0 && shown->isHidden());
+  co_await dispatchPlayEvent(ev);
+  board.badgeFighter[side] = savedBadge;
+  board.badgeCover[side] = savedCover;
+  board.badgeCoverSince[side] = savedSince;
+  co_return;
+}
+
+Task Battle::dispatchPlayEvent(const BattleEvent& ev) {
   const std::string& a = ev.action;
   if (a == "startGame") co_await evStartGame(ev);
   else if (a == "gift") co_await evGift(ev);
@@ -1199,8 +1310,17 @@ Task Battle::evStartGame(const BattleEvent& ev) {
   }
   if (self()) {
     hand.clear();
-    int itemCount = 9;
-    if (ev.data.is_object() && ev.data.contains("itemCount") && ev.data["itemCount"].is_number()) itemCount = ev.data["itemCount"].get<int>();
+    const Rules& r = app.data.rules();
+    int itemCount = r.initialItems;
+    if (ev.data.is_object() && ev.data.contains("itemCount")) {
+      const ojson& v = ev.data["itemCount"];
+      long long x = -1;
+      if (v.is_number_integer()) x = v.get<long long>();
+      else if (v.is_number_unsigned()) x = (long long)std::min<unsigned long long>(v.get<unsigned long long>(), (unsigned long long)INT_MAX);
+      else if (v.is_number_float()) { double d = v.get<double>(); if (std::isfinite(d) && std::floor(d) == d) x = (long long)d; }
+      if (x >= 0 && x <= INT_MAX) itemCount = (int)x;
+    }
+    itemCount = std::clamp(itemCount, 0, std::max(0, r.maxItems));
     for (int i = 0; i < itemCount; i++) addHandEmpty();
   }
   hasStarted = true;
@@ -1269,10 +1389,13 @@ Task Battle::evAttack(const BattleEvent& ev) {
   int side = board.attackSide;
   FighterState* f = attackerFighter();
   if (!f) f = fighter(ev.playerId);
+  bool confusedSelf = f && f == self() && f->confusion > 0;
   if (ev.items.empty()) {
     playSfx("use-no-items");
     board.panels[side].visible = true; board.panels[side].isAttack = true; board.panels[side].attackOverride = 0;
     co_await wait(500);
+    if (confusedSelf) addHandEmpty();
+    if (f && f->confusion > 0) f->confusion--;
     co_return;
   }
   std::vector<const ItemDef*> models;
@@ -1281,6 +1404,9 @@ Task Battle::evAttack(const BattleEvent& ev) {
     playSfx("select-item");
     models.push_back(shown);
     addBoardCard(side, makeFace(slot));
+    if (confusedSelf) {
+      for (auto& c : hand) if (c.id == slot.id && c.id != 0) c.chosen = true;
+    }
     PanelState& ap = board.panels[side];
     ap.visible = true; ap.isAttack = true; ap.isFiltered = false; ap.attackOverride = 0; ap.hasHitRateOverride = false;
     if (slotIsDream(slot)) {
@@ -1309,6 +1435,11 @@ Task Battle::evAttack(const BattleEvent& ev) {
       co_await wait(500);
       f->mp = 0;
     }
+  }
+  if (confusedSelf) {
+    tradeCard.chosen = false;
+    settleChosen(ev.items[0].id);
+    arrangeHand();
   }
   if (f && f->confusion > 0) f->confusion--;
   co_return;
@@ -1524,13 +1655,18 @@ Task Battle::evBounce(const BattleEvent& ev) {
 
 Task Battle::evReflect() {
   int side = board.affectedSide();
+  FighterState* captured = attackerFighter(); // captured before the turnaround
+  int attackerId = captured ? captured->id : -1;
   EffectState e; e.kind = "word"; e.word = "reflect"; e.side = side; addEffect(e, 1000); playSfx("reflect");
   co_await wait(1000);
   turnAroundBoard();
   co_await wait(750);
-  if (FighterState* f = attackerFighter()) {
-    if (f->dead || f != self()) playSfx("target-player");
-    co_await waitForDefense(f);
+  if (FighterState* attacker = attackerId >= 0 ? fighter(attackerId) : nullptr) {
+    int attackSide = board.attackSide, other = 1 - attackSide;
+    if (attacker->id == board.badgeFighter[attackSide]) board.targetSide = attackSide;
+    else { setBadge(other, attacker->id, attacker->isHidden()); board.targetSide = other; }
+    if (attacker->dead || attacker != self()) playSfx("target-player");
+    co_await waitForDefense(attacker);
   }
   co_return;
 }
@@ -1589,7 +1725,7 @@ Task Battle::evUseDevil(const BattleEvent& ev) {
     for (auto& c : hand) if (c.id == ev.item->id) c.chosen = true;
   }
   co_await wait(duration);
-  for (auto& c : hand) c.chosen = false;
+  if (f && f == self()) settleOwnCard(ev.item->id, ev.item->id);
   co_return;
 }
 
@@ -1636,16 +1772,21 @@ Task Battle::evSell(const BattleEvent& ev) {
   co_await wait(1000);
   if (affected) changeCp(affected->hp, affected->mp, affected->cp, -m.price, app.data.rules());
   if (attacker) changeCp(attacker->hp, attacker->mp, attacker->cp, m.price, app.data.rules());
-  if (ev.overflowItem) loseOverflow(other, ev.overflowItem);
+  if (ev.overflowItem) loseOverflow(board.affectedSide(), ev.overflowItem);
   if (affected) takeInHand(*affected, slot);
   co_return;
 }
 
 Task Battle::evBuy(const BattleEvent& ev) {
   if (!ev.item) co_return;
-  int attackSide = board.attackSide, other = 1 - attackSide;
-  BoardCardState face = makeFace(*ev.item);
-  addBoardCard(other, face);
+  int side = board.affectedSide();
+  bool alone = !(board.badgeFighter[1 - board.attackSide] >= 0 && board.badgeFighter[1 - board.attackSide] != board.badgeFighter[board.attackSide]);
+  if (!alone) {
+    board.flashSide = -1;
+    clearSide(side);
+    addBoardCard(side, BoardCardState{});
+  }
+  showLoss(side, {*ev.item}, false);
   co_await wait(500);
   co_return;
 }
@@ -1838,7 +1979,8 @@ Task Battle::evHeaven(const BattleEvent& ev) {
   if (!ev.natural) co_await wait(500);
   playSfx("upgrade-heaven");
   co_await wait(1500);
-  f->addCurse("heaven", app.data.rules());
+  // The heaven curse itself is changed by the server's lethal damage event;
+  // this effect only plays the animation (director.ts upgradeHeaven).
   co_return;
 }
 
@@ -1949,13 +2091,17 @@ Task Battle::evReplaceItems(const BattleEvent& ev) {
   FighterState* f = fighterForEvent(ev);
   if (!f) co_return;
   if (f == self()) {
+    // Every occupied place (used ones too) is replaced in order; occupied
+    // places beyond the new slots become empty (hand.replace).
     int idx = 0;
     for (auto& c : hand) {
-      if (!c.modelId || c.used) continue;
+      if (!c.modelId) continue;
       if (idx < (int)ev.items.size()) {
         const ItemSlot& s = ev.items[idx++];
         c.id = s.id; c.modelId = s.modelId > 0 ? s.modelId : 0; c.fakeModelId = s.fakeModelId; c.used = s.used;
         c.cover = false;
+      } else {
+        c.id = 0; c.modelId = 0; c.fakeModelId = 0; c.used = false; c.cover = false; c.chosen = false;
       }
     }
     arrangeHand();
@@ -1997,6 +2143,7 @@ Task Battle::evRevive(const BattleEvent& ev) {
   co_await wait(500);
   if (slotIsDream(*ev.item)) { playSfx("dream"); wakeCard(side, *ev.item); co_await wait(750); }
   co_await wait(500);
+  if (f == self()) settleOwnCard(ev.item->id, 0);
   co_return;
 }
 
@@ -2042,14 +2189,16 @@ Task Battle::evAttractDanger(const BattleEvent& ev) {
   int attackSide = board.attackSide, other = 1 - attackSide;
   if (f->id == board.badgeFighter[attackSide]) board.targetSide = attackSide;
   else { setBadge(other, f->id, f->isHidden()); board.targetSide = other; }
+  int side = board.affectedSide();
   if (board.hasGuardian) {
-    auto cards = board.cards[attackSide];
+    auto cards = board.cards[side];
     if (!cards.empty()) cards.erase(cards.begin());
-    board.cards[attackSide] = cards;
+    board.cards[side] = cards;
   }
-  addBoardCard(attackSide, makeFace(*ev.item));
+  addBoardCard(side, makeFace(*ev.item));
   co_await wait(500);
   co_await wait(500);
+  if (f == self()) settleOwnCard(ev.item->id, 0);
   co_return;
 }
 
