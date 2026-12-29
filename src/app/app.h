@@ -29,6 +29,7 @@ enum class Dialog {
   Abandon,
   AddServer,
   Language,
+  DeleteAccount,
 };
 
 struct LaunchOptions {
@@ -205,6 +206,7 @@ class App {
   void drawDialogTrainingCount();
   void drawDialogTiebreak();
   void drawDialogAbandon();
+  void drawDialogDeleteAccount();
   void drawDialogLanguage();
 };
 

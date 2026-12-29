@@ -40,7 +40,7 @@ void drawSettings(App& app) {
   action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.showToast("Credits are in the README.", 2.0); });
   action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.showToast("https://godfield.net/privacy", 2.5); });
   y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.showToast(app.data.nativeText("settings.deleteAccountToast"), 2.5); });
+  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.openDialog(Dialog::DeleteAccount); });
   y += 40 + 20;
   action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, "Servers", [&app] { app.openDialog(Dialog::Servers); });
   y += 40 + 30;

@@ -25,6 +25,9 @@ class ApiClient {
   // automatically after a server restart invalidates the session. Coalesced:
   // concurrent callers share one re-authentication.
   void reauthenticate(std::function<void(bool ok)> done);
+  // Deletes the current account (official: Firebase accounts:delete; custom
+  // server: DELETE /api/auth) and clears the stored identity on success.
+  void deleteAccount(std::function<void(bool ok, const std::string& error)> cb);
   void getDoc(const std::string& path, JsonCallback cb);
   void callFunction(const std::string& action, const ojson& payload, JsonCallback cb);
   int watchDoc(const std::string& path, std::function<void(const ojson&)> onData, std::function<void(long)> onStatus = nullptr);

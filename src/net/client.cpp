@@ -184,7 +184,9 @@ void ApiClient::ensureOfficialToken(std::function<void(bool, const std::string&)
         }
         return;
       }
-      bool refused = res.status >= 400 && res.status < 500;
+      // Only 400/401/403 mean the account itself was refused (matching the
+      // Vita/3DS clients); other failures (404/429/network) keep the account.
+      bool refused = res.status >= 400 && res.status < 404;
       if (refused) {
         // The saved account is gone or refused: create a fresh anonymous account once.
         identity_ = {};
@@ -357,6 +359,33 @@ void ApiClient::ensureAuth(std::function<void(bool, const std::string&)> cb) {
     } catch (const std::exception& e) {
       cb(false, std::string("bad auth response: ") + e.what());
     }
+  });
+}
+
+void ApiClient::deleteAccount(std::function<void(bool, const std::string&)> cb) {
+  uint64_t gen = generation_;
+  auto done = [this, gen, cb](bool ok, const std::string& err) {
+    if (gen != generation_) { if (cb) cb(false, "superseded by server switch"); return; }
+    if (ok) {
+      identity_ = {};
+      clearIdentity(url_);
+      officialRefreshing_ = false;
+    }
+    if (cb) cb(ok, err);
+  };
+  if (server_.official) {
+    if (!identity_.valid()) { done(true, ""); return; }
+    std::string url = std::string(kFbIdentity) + "/accounts:delete?key=" + kFbApiKey;
+    std::string body = ojson{{"idToken", identity_.token}}.dump();
+    net_->request("POST", url, body, browserHeaders(true), [done](HttpResult res) {
+      if (res.ok() || res.status == 400) done(true, "");
+      else done(false, res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error);
+    });
+    return;
+  }
+  net_->request("DELETE", url_ + "/api/auth", "", authHeaders(), [done](HttpResult res) {
+    if (res.ok() || res.status == 401 || res.status == 403) done(true, "");
+    else done(false, res.error.empty() ? ("HTTP " + std::to_string(res.status)) : res.error);
   });
 }
 

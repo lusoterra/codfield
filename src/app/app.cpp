@@ -734,6 +734,32 @@ void App::drawDialogAbandon() {
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
+void App::drawDialogDeleteAccount() {
+  float w = 560, h = 250;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::roseWhisper, 24);
+  p.text(data.text("settings", "deleteAccount"), x + 20, y + 24, 40, true, theme::red, 60, Align::Center, w - 40, true);
+  Rect br{x + 30, y + 110, w - 60, 104};
+  p.rect(br.x, br.y, br.w, br.h, theme::red, 20);
+  p.rect(br.x + 4, br.y + 4, br.w - 8, br.h - 8, Color(0, 0, 0, 0), 16, 2, theme::roseWhisper);
+  p.text(data.text("settings", "delete"), br.x, br.y, 44, true, theme::roseWhisper, br.h, Align::Center, br.w, true);
+  drawPressOverlay(*this, br, 20);
+  if (clicked(br)) {
+    closeDialog();
+    api.deleteAccount([this](bool ok, const std::string& err) {
+      if (!ok) {
+        showToast(data.nativeText("app.signInFailed") + err, 4.0);
+        return;
+      }
+      // Mint a fresh anonymous account so the client stays signed in.
+      authReady = false;
+      api.ensureAuth([this](bool aok, const std::string& e) { onAuth(aok, e); });
+    });
+  }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
 void App::drawDialogServers() {
   auto entries = servers();
   float w = 760;
@@ -831,6 +857,7 @@ void App::drawDialogs() {
     case Dialog::TrainingCount: drawDialogTrainingCount(); break;
     case Dialog::Tiebreak: drawDialogTiebreak(); break;
     case Dialog::Abandon: drawDialogAbandon(); break;
+    case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
     case Dialog::Servers: drawDialogServers(); break;
     case Dialog::Language: drawDialogLanguage(); break;
     default: break;
