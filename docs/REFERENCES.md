@@ -89,8 +89,7 @@ default on the official server until that lands.
 
 - SDL3, Vulkan, glslc, FreeType, HarfBuzz, fontconfig, libwebp, libcurl,
   Cairo, librsvg, nlohmann/json, miniaudio, stb_image and stb_image_write.
-- License notes for the bundled and linked components are in
-  [LICENSE](../LICENSE); see each upstream project for the full license text.
+- See each upstream project for the license text of the libraries used.
 
 ## Documentation
 

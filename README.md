@@ -10,7 +10,7 @@ letterboxed desktop layout.
 > affiliated with, associated with, sponsored or endorsed by the creators or
 > rights holders of God Field (Guuji and Ami), the official app, or
 > godfield.net. "God Field" and all game artwork, sounds, texts and
-> translations belong to their respective authors. See [LICENSE](LICENSE).
+> translations belong to their respective authors.
 
 Linux is the only supported platform for now. The desktop browser layout is
 used on purpose: the game frame is centered and scaled down when needed rather
