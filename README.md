@@ -33,6 +33,13 @@ server in the Server menu.
 - **Screens:** Home, mode menu, Training room (trainee count and Apocalypse
   pickers), Settings (language, interface mods, volume, servers), the
   Bible/reference overlay, and the server dialog.
+- **Real-player modes:** Royal Duel matchmaking queue with rating and
+  ranking, private rooms with lobby (entries, teams, shuffle, lock,
+  kick, room mods and Apocalypse picks) and room chat - on both the
+  official and custom servers.
+- **Replays:** finished battles can be saved to replay files, browsed,
+  played back and deleted from the Replays page; external replay files
+  can be opened too.
 - **Battles:** event playback with the original timing and sounds, card
   selection and combinations, targeting, commands, miracles, exchange
   controls, offer prompts, curse/disease/guardian/stat/damage effects, victory
@@ -103,8 +110,7 @@ Command line options:
 
 ## Not yet implemented
 
-- Official server modes other than Training.
-- Private rooms/lobbies, duel matchmaking, chat, records.
+- Tournament (cup) ready/rematch flow beyond the generic queue screen.
 - Touch/phone layouts.
 - Some rare animations/effects (darkness/fog clip transitions, exact CSS
   easing) and roster curse/guardian tooltips.
