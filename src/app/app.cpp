@@ -1061,7 +1061,21 @@ void App::onRoomSnapshot(const ojson& doc) {
   } else {
     if (battle) battle.reset();
     roomHasGame = false;
-    if (screen == Screen::Battle) screen = Screen::Training;
+    refreshChatAudience();
+    if (screen == Screen::Battle) {
+      const ModeInfo* mi = data.mode(roomMode);
+      if (mi && mi->isQueue()) {
+        // Duel/cup battle finished: leave the warmup room back to its start page.
+        std::string mode = roomMode;
+        leaveRoom();
+        duelMode = mode;
+        screen = Screen::Duel;
+      } else if (mi && mi->index == 1) {
+        screen = Screen::Lobby;
+      } else {
+        screen = Screen::Training;
+      }
+    }
     if (screen == Screen::Training && autoStartPending && !autoTrainingStarted && opts.startTraining) {
       autoTrainingStarted = true;
       autoStartPending = false;
