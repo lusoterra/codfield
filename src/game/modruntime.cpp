@@ -42,6 +42,7 @@ function __signal(init) {
         get() { if (__activeEffect) __activeEffect.deps.add(s); return v; },
         set(x) { if (!Object.is(v, x)) { v = x; __markDirty(s); } },
     });
+    s.peek = () => v;
     return s;
 }
 function __computed(fn) { return { get value() { return fn(); } }; }
@@ -1039,7 +1040,7 @@ bool argStartsWithArrowOrFunction(const std::string& args) {
 }
 
 struct Aliases {
-    std::string jsx, useEffect, signal, computed, effect, untracked;
+    std::string jsx, useEffect, signal, computed, effect, untracked, useState;
 };
 
 Aliases inferAliases(const std::string& seg, const std::set<std::string>& declared) {
@@ -1139,6 +1140,21 @@ Aliases inferAliases(const std::string& seg, const std::set<std::string>& declar
                 out.useEffect = name;
             }
     }
+    // useState-like hooks: const [a, b] = IDENT(...) destructuring.
+    {
+        static const std::regex re(R"(const\s*\[[^\]]*\]\s*=\s*([A-Za-z_$][\w$]*)\s*\()");
+        std::map<std::string, int> counts;
+        for (std::sregex_iterator it(seg.begin(), seg.end(), re), end; it != end; ++it) {
+            std::string name = (*it)[1].str();
+            if (usable(name) && name != out.jsx) counts[name]++;
+        }
+        int best = 0;
+        for (auto& [name, n] : counts)
+            if (n > best) {
+                best = n;
+                out.useState = name;
+            }
+    }
     // effect: bare statement calls with a callback argument.
     {
         std::map<std::string, int> counts;
@@ -1189,6 +1205,7 @@ std::string aliasPrefix(const Aliases& a) {
     line(a.computed, "__computed");
     line(a.effect, "__effect");
     line(a.untracked, "__untracked");
+    line(a.useState, "useState");
     return out;
 }
 
