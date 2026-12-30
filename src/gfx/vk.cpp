@@ -139,6 +139,12 @@ bool VkRenderer::createDevice() {
   }
   si.minFilter = VK_FILTER_LINEAR;
   si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  // Bias one level up: at the atlas's 4x minification, unbiased trilinear
+  // sampling hits the level whose texels are screen-sized, and bilinear
+  // filtering between them adds a second tent kernel on top of the box
+  // prefilter, widening every edge to ~2px. One level up keeps the
+  // prefiltered samples at half-pixel spacing for a ~1px ramp.
+  si.mipLodBias = -1.0f;
   si.maxLod = 16.0f;
   if (vkCreateSampler(dev_, &si, nullptr, &samplerMip_) != VK_SUCCESS) {
     lastError = "sampler failed"; return false;
