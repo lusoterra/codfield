@@ -155,13 +155,16 @@ std::string resolveAssetsDir(int argc, char** argv) {
 }
 
 std::string detectLanguage(const Config& cfg) {
-  static const char* known[] = {"en", "es", "fr", "ja", "ko", "pt", "ru", "tr", "zh-hans", "zh-hant"};
+  static const char* known[] = {"en", "es", "fr", "ja", "ko", "pt-PT", "pt", "ru", "tr", "zh-hans", "zh-hant"};
   if (!cfg.language.empty()) {
     for (auto* k : known) if (cfg.language == k) return cfg.language;
   }
   const char* env = std::getenv("LANG");
   std::string lang = env ? toLower(env) : "en";
-  for (auto* k : known) if (lang.rfind(k, 0) == 0) return k;
+  for (auto& c : lang)
+    if (c == '_') c = '-';
+  for (auto* k : known)
+    if (lang.rfind(toLower(k), 0) == 0) return k;
   if (lang.rfind("zh-tw", 0) == 0 || lang.rfind("zh-hk", 0) == 0) return "zh-hant";
   if (lang.rfind("zh", 0) == 0) return "zh-hans";
   return "en";

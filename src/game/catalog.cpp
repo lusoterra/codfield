@@ -56,7 +56,7 @@ static std::vector<std::string> jstrs(const ojson& j, const char* key) {
 }
 
 const std::vector<std::string>& GameData::allLanguageKeys() {
-  static const std::vector<std::string> keys = {"en", "es", "fr", "ja", "ko", "pt", "ru", "zh-hans", "zh-hant", "tr"};
+  static const std::vector<std::string> keys = {"en", "es", "fr", "ja", "ko", "pt", "pt-PT", "ru", "zh-hans", "zh-hant", "tr"};
   return keys;
 }
 
@@ -76,8 +76,8 @@ GameData::GameData() {
     {"mars", 0, ""}, {"mercury", 1, ""}, {"jupiter", 2, ""}, {"saturn", 3, ""}, {"uranus", 4, ""},
     {"pluto", 5, ""}, {"neptune", 6, ""}, {"venus", 7, ""}, {"earth", 8, ""}, {"moon", 9, ""},
   };
-  const char* langs[] = {"en", "es", "fr", "ja", "ko", "pt", "ru", "zh-hans", "zh-hant", "tr"};
-  for (int i = 0; i < 10; i++) languages_.push_back({langs[i], i, langs[i]});
+  const char* langs[] = {"en", "es", "fr", "ja", "ko", "pt", "ru", "zh-hans", "zh-hant", "tr", "pt-PT"};
+  for (size_t i = 0; i < sizeof(langs) / sizeof(langs[0]); i++) languages_.push_back({langs[i], (int)i, langs[i]});
   modes_ = {
     {"training", 0, "training", "training", "", true, std::nullopt},
     {"private", 1, "private", "private", "", true, std::nullopt},
@@ -969,6 +969,47 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
         },
     },
     {
+        "pt-PT",
+        {
+            {"server.title", "Servidor"},
+            {"server.addTitle", "Adicionar um servidor"},
+            {"server.addButton", "Adicionar"},
+            {"server.remove", "Remover"},
+            {"server.builtin", "Integrado"},
+            {"server.close", "Fechar"},
+            {"server.namePh", "Nome"},
+            {"server.urlPh", "IP / domínio"},
+            {"server.urlError", "O URL tem de começar por http:// ou https://"},
+            {"server.toast", "Servidor: "},
+            {"app.connecting", "A ligar..."},
+            {"app.signInFailed", "Falha no início de sessão: "},
+            {"app.officialSignInFailed", "Falha no início de sessão no servidor oficial: "},
+            {"app.officialNotReady", "O suporte ao servidor oficial ainda não está pronto. Adicione um servidor personalizado em Servidor."},
+            {"app.modeUnavailable", "Este modo ainda não está disponível no cliente nativo."},
+            {"app.createRoomFailed", "Falha ao criar a sala: "},
+            {"app.noRoomId", "O servidor não devolveu um ID de sala."},
+            {"app.joinRoomFailed", "Falha ao entrar na sala: "},
+            {"app.reconnecting", "Ligação perdida - a religar..."},
+            {"app.noLongerInRoom", "Já não está nesta sala."},
+            {"app.roomGone", "A sala já não existe."},
+            {"app.selectServer", "Selecionar primeiro um servidor (botão Servidor)."},
+            {"app.serverSignInFailed", "Falha no início de sessão no servidor: "},
+            {"settings.credits", "Créditos"},
+            {"settings.interfaceMods", "Mods de interface"},
+            {"settings.modes", "Modos"},
+            {"settings.on", "Ativado"},
+            {"settings.off", "Desativado"},
+            {"settings.searchMods", "Pesquisar mods"},
+            {"settings.windowPosition", "Posição da janela"},
+            {"settings.windowCenter", "Centrado"},
+            {"settings.windowTop", "Topo"},
+            {"settings.deleteAccountToast", "A eliminação de conta ainda não foi implementada."},
+            {"settings.nativeClient", "Cliente nativo em C++"},
+            {"bible.searchCards", "Pesquisar cartas"},
+            {"bible.noCards", "Nenhuma carta encontrada"},
+        },
+    },
+    {
         "ru",
         {
             {"server.title", "Сервер"},
@@ -1214,6 +1255,11 @@ std::string GameData::nativeText(const std::string& key) const {
     return nullptr;
   };
   if (const char* s = findIn(language_)) return s;
+  // European Portuguese falls back to Brazilian for client-only strings
+  // that have no pt-PT entry yet (the pt-PT table above covers the rest).
+  if (language_ == "pt-PT") {
+    if (const char* s = findIn("pt")) return s;
+  }
   if (const char* s = findIn("en")) return s;
   return key;
 }

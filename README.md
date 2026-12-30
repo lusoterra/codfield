@@ -65,9 +65,10 @@ server in the Server menu.
   and draw screens, and Finish Battle/reset, against server bots.
 - **Bible:** elements and curses explanations, item catalogs grouped like the
   original, hover card previews, gift/appearance rates and notes.
-- **Localization:** all 10 languages bundled from the original game assets
+- **Localization:** all 10 original languages bundled from the game assets
   (English, Spanish, French, Japanese, Korean, Portuguese, Russian, Turkish,
-  Simplified and Traditional Chinese).
+  Simplified and Traditional Chinese), plus European Portuguese (`pt-PT`)
+  adapted from the Portuguese texts.
 - **XDG config:** settings live in `$XDG_CONFIG_HOME/godfield-native/` and
   accounts in `$XDG_DATA_HOME/godfield-native/identities.json`. No server URL
   or IP is compiled into the client.
