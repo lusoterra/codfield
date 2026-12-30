@@ -40,10 +40,6 @@ void drawSettings(App& app) {
   action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.creditsOpen = true; app.pageScroll = 0; });
   action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.privacyOpen = true; app.pageScroll = 0; });
   y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.openDialog(Dialog::DeleteAccount); });
-  y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.nativeText("server.title"), [&app] { app.openDialog(Dialog::Servers); });
-  y += 40 + 20;
   action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.copyAccount"), [&app] {
     if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
     if (SDL_SetClipboardText(app.exportAccountJson().c_str())) app.showToast(app.data.nativeText("settings.accountCopied"), 2.5);
@@ -54,7 +50,10 @@ void drawSettings(App& app) {
     app.pickAccountFileForExport();
   });
   y += 40 + 20;
-  action(Rect{(1080 - 340) / 2.0f, y, 340, 40}, app.data.nativeText("settings.importAccount"), [&app] {
+  // Delete and import side by side. (No Server button here: the pill in
+  // the top-left bar already opens the server list.)
+  action(Rect{gx, y, 340, 40}, app.data.text("settings", "deleteAccount"), [&app] { app.openDialog(Dialog::DeleteAccount); });
+  action(Rect{gx + 360, y, 340, 40}, app.data.nativeText("settings.importAccount"), [&app] {
     app.accountImportInput.clear();
     app.openDialog(Dialog::ImportAccount);
   });
