@@ -48,6 +48,25 @@ void drawSettings(App& app) {
     y += 40 + 20;
   }
 
+  // Auto-save finished battles as replay files (on by default).
+  {
+    p.text(app.data.nativeText("settings.saveReplays"), 390, y, 22, true, theme::olive, 40);
+    auto seg = [&](float sx, const std::string& label, bool on, bool value) {
+      Rect r{sx, y, 140, 40};
+      p.rect(r.x, r.y, r.w, r.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
+      p.text(label, r.x + 6, r.y, 21, true, on ? theme::brand : theme::gray, 40, Align::Center, r.w - 12, true);
+      drawPressOverlay(app, r, 8);
+      if (app.clicked(r) && app.config.autoSaveReplays != value) {
+        app.play("click");
+        app.config.autoSaveReplays = value;
+        app.saveConfig();
+      }
+    };
+    seg(590, app.data.nativeText("settings.on"), app.config.autoSaveReplays, true);
+    seg(742, app.data.nativeText("settings.off"), !app.config.autoSaveReplays, false);
+    y += 40 + 20;
+  }
+
   // Grid of action buttons: 700 wide, two columns, gap 20.
   float gx = (1080 - 700) / 2.0f;
   auto action = [&](const Rect& r, const std::string& label, const std::function<void()>& fn) {

@@ -227,6 +227,19 @@ class App {
   std::string pendingReplayPath;
   struct ReplayEntry { std::string path, title, mode, savedAt; };
   std::vector<ReplayEntry> replayFiles;
+  // Replays listed by the server (replays:list): only games this account
+  // played carry a seat (and may be downloaded); the public list is all.
+  struct ServerReplayEntry {
+    std::string id, mode, endedAt, playersText;
+    int gf = 0;
+    int seat = 0; // 0 = not our game
+  };
+  std::vector<ServerReplayEntry> serverReplays;
+  bool serverReplaysHasMore = false;
+  bool serverReplaysMine = false;
+  bool serverReplaysLoading = false;
+  bool serverReplaysLoaded = false;
+  bool serverReplaysFailed = false;
   bool recoveringRoom = false; // re-auth + watch recreation after a server restart
   int roomRecoverAttempts = 0;
   bool recoveringUserCount = false;
@@ -271,6 +284,10 @@ class App {
   void refreshReplayList();
   bool saveReplayToFile();
   bool playReplayFile(const std::string& path);
+  bool playReplayJson(const std::string& jsonText, int seatId);
+  void fetchServerReplays(bool loadMore);
+  void playServerReplay(const ServerReplayEntry& entry);
+  void downloadServerReplay(const ServerReplayEntry& entry);
   void exitReplay();
   void pickReplayFile();
   std::string pendingExportJson;

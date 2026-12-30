@@ -40,6 +40,9 @@ class ApiClient {
   // HEAD /mods.json: reports the server's current mods ETag (the web client
   // reloads when it differs from the one its page started with).
   void fetchModsVersion(std::function<void(int status, const std::string& etag)> cb);
+  // GET /api/replays/<id> on custom servers (the replays mod's file route):
+  // cb(ok, body) with the replay JSON document as served.
+  void fetchReplay(const std::string& id, std::function<void(bool ok, const std::string& body)> cb);
 
   // Drives polling-based watches on the official backend. Call once per frame on the main thread.
   void poll(uint64_t nowMs);

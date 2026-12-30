@@ -166,17 +166,27 @@ bool App::saveReplayToFile() {
   return false;
 }
 
-bool App::playReplayFile(const std::string& path) {
+bool App::playReplayFile(const std::string& path) { return playReplayJson(readFile(path), 0); }
+
+bool App::playReplayJson(const std::string& jsonText, int seatId) {
   try {
-    ojson j = ojson::parse(readFile(path));
+    ojson j = ojson::parse(jsonText);
     ReplayFrames replay;
     if (!parseReplayFrames(j, replay)) throw std::runtime_error("bad replay shape");
     std::string mode = replay.mode;
     std::string selfUid;
-    if (!replay.webFormat && j.contains("selfUserId") && j["selfUserId"].is_string())
+    // A server seat (1-based, from replays:list) picks our player in the
+    // first frame; otherwise the saved selfUserId, then the web pick rule.
+    if (seatId > 0 && replay.frames[0].is_object() && replay.frames[0].contains("players") &&
+        replay.frames[0]["players"].is_array() &&
+        (size_t)(seatId - 1) < replay.frames[0]["players"].size()) {
+      const ojson& sp = replay.frames[0]["players"][seatId - 1];
+      if (sp.is_object() && sp.contains("userId") && sp["userId"].is_string() && !sp["userId"].get<std::string>().empty())
+        selfUid = sp["userId"].get<std::string>();
+    }
+    if (selfUid.empty() && !replay.webFormat && j.contains("selfUserId") && j["selfUserId"].is_string())
       selfUid = j["selfUserId"].get<std::string>();
-    else
-      selfUid = pickReplaySelfUid(replay.frames[0], api.identity().uid);
+    if (selfUid.empty()) selfUid = pickReplaySelfUid(replay.frames[0], api.identity().uid);
     // Swap in the replay's own mods/setup so its cards resolve correctly,
     // restoring the live session's mods on exit. Web-format replays carry
     // neither, so keep the session's mods and the mode's default setup.
@@ -209,6 +219,96 @@ bool App::playReplayFile(const std::string& path) {
     showToast(data.nativeText("replays.loadError"), 3.0);
     return false;
   }
+}
+
+void App::fetchServerReplays(bool loadMore) {
+  if (serverReplaysLoading) return;
+  if (api.isOfficial()) {
+    // The native client cannot fetch replay files from the official backend
+    // (no /api/replays route reachable), so the server section stays hidden.
+    serverReplaysLoaded = true;
+    serverReplaysFailed = true;
+    return;
+  }
+  serverReplaysLoading = true;
+  ojson data = ojson::object();
+  data["mine"] = serverReplaysMine;
+  if (loadMore && !serverReplays.empty()) data["before"] = serverReplays.back().id;
+  ojson payload = ojson::object();
+  payload["data"] = data;
+  api.callFunction("replays:list", payload, [this, loadMore](bool ok, const ojson& res, const std::string&) {
+    serverReplaysLoading = false;
+    serverReplaysLoaded = true;
+    if (!ok || !res.is_object()) {
+      serverReplaysFailed = true;
+      if (!loadMore) serverReplays.clear();
+      return;
+    }
+    serverReplaysFailed = false;
+    const ojson* rows = nullptr;
+    if (res.contains("replays") && res["replays"].is_array()) rows = &res["replays"];
+    else if (res.contains("data") && res["data"].is_object() && res["data"].contains("replays") && res["data"]["replays"].is_array())
+      rows = &res["data"]["replays"];
+    if (!loadMore) serverReplays.clear();
+    if (rows) {
+      auto gets = [](const ojson& j, const char* k) {
+        return (j.is_object() && j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : std::string();
+      };
+      auto geti = [](const ojson& j, const char* k, int def) {
+        if (!j.is_object() || !j.contains(k)) return def;
+        try { return j[k].get<int>(); } catch (...) { return def; }
+      };
+      for (auto& r : *rows) {
+        if (!r.is_object()) continue;
+        ServerReplayEntry e;
+        e.id = gets(r, "id");
+        if (e.id.empty()) continue;
+        e.mode = gets(r, "mode");
+        e.endedAt = gets(r, "endedAt");
+        e.gf = geti(r, "gf", 0);
+        e.seat = geti(r, "seat", 0);
+        if (r.contains("players") && r["players"].is_array()) {
+          for (auto& pl : r["players"]) {
+            std::string name = gets(pl, "name");
+            if (!e.playersText.empty()) e.playersText += ", ";
+            e.playersText += name;
+            if (pl.is_object() && pl.contains("won") && pl["won"].is_boolean() && pl["won"].get<bool>()) e.playersText += " *";
+          }
+        }
+        serverReplays.push_back(std::move(e));
+      }
+    }
+    serverReplaysHasMore = res.contains("hasMore") && res["hasMore"].is_boolean() && res["hasMore"].get<bool>();
+  });
+}
+
+void App::playServerReplay(const ServerReplayEntry& entry) {
+  ServerReplayEntry e = entry;
+  api.fetchReplay(e.id, [this, e](bool ok, const std::string& body) {
+    if (!ok || body.empty()) {
+      showToast(data.nativeText("replays.loadError"), 3.0);
+      return;
+    }
+    playReplayJson(body, e.seat);
+  });
+}
+
+void App::downloadServerReplay(const ServerReplayEntry& entry) {
+  ServerReplayEntry e = entry;
+  api.fetchReplay(e.id, [this, e](bool ok, const std::string& body) {
+    if (!ok || body.empty()) {
+      showToast(data.nativeText("replays.loadError"), 3.0);
+      return;
+    }
+    std::string date = e.endedAt.size() >= 10 ? e.endedAt.substr(0, 10) : std::string("replay");
+    std::string name = "god-field-" + date + "-" + (e.id.size() >= 6 ? e.id.substr(0, 6) : e.id) + ".json";
+    if (writeFile(pathJoin(replaysDir(), name), body)) {
+      refreshReplayList();
+      showToast(data.nativeText("replays.saved"), 2.5);
+    } else {
+      showToast(data.nativeText("replays.loadError"), 3.0);
+    }
+  });
 }
 
 void App::exitReplay() {
@@ -1593,6 +1693,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       screen = Screen::Battle;
     }
     refreshChatAudience();
+    if (g.isOver && config.autoSaveReplays && !replaySaved && replaySnaps.size() > 1) saveReplayToFile();
     config.lastMode = roomMode;
     config.lastRoomId = roomId;
     config.lastGameUpdatedAt = nowMs;

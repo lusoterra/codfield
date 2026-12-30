@@ -25,6 +25,7 @@ struct Config {
   int volume = 50;
   bool muted = false;
   bool windowAtTop = false; // false = frame centered in the window (default)
+  bool autoSaveReplays = true; // save finished battles to replaysDir automatically
   int trainingPlayerCount = 0;    // 0 = not set (use rule minimum)
   int trainingTiebreakGF = -1;    // -1 = none
   std::string lastMode;

@@ -554,6 +554,33 @@ void ApiClient::fetchMods(std::function<void(int, const std::string&, const std:
   });
 }
 
+void ApiClient::fetchReplay(const std::string& id, std::function<void(bool, const std::string&)> cb) {
+  if (server_.official) {
+    if (cb) cb(false, "");
+    return;
+  }
+  uint64_t gen = generation_;
+  auto attempt = std::make_shared<std::function<void(bool)>>();
+  auto finish = [attempt, cb](bool ok, const std::string& body) {
+    *attempt = nullptr;
+    if (cb) cb(ok, body);
+  };
+  *attempt = [this, gen, id, cb, finish, attempt](bool retried) {
+    net_->request("GET", url_ + "/api/replays/" + urlEncode(id), "", authHeaders(), [this, gen, cb, finish, retried, attempt](HttpResult res) {
+      if (gen != generation_) { finish(false, ""); return; }
+      if ((res.status == 401 || res.status == 403) && !retried) {
+        reauthenticate([this, gen, finish, attempt](bool ok) {
+          if (gen != generation_ || !ok) { finish(false, ""); return; }
+          (*attempt)(true);
+        });
+        return;
+      }
+      finish(res.ok(), res.ok() ? res.body : std::string());
+    });
+  };
+  (*attempt)(false);
+}
+
 void ApiClient::fetchModsVersion(std::function<void(int, const std::string&)> cb) {
   uint64_t gen = generation_;
   net_->request("HEAD", url_ + "/mods.json", "", {}, [this, gen, cb](HttpResult res) {
