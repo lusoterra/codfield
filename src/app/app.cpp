@@ -2367,7 +2367,7 @@ void App::drawTopBar() {
     ojson props = ojson::object();
     props["room"] = liteRoomJson();
     ModVNode added = modRuntime->renderAdded("PrivateBar", props.dump(), "after");
-    if (!added.type.empty()) drawModVNode(*this, added, 470, 2, 110, 20);
+    if (!added.type.empty()) drawModVNode(*this, added, 630, 2, 120, 20);
   }
   // Doom counter (G.F.) shown during a battle.
   if (screen == Screen::Battle && battle && battle->hasStarted) {

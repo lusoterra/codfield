@@ -88,6 +88,16 @@ function __flushEffects() {
     }
 }
 function __untracked(fn) { const prev = __activeEffect; __activeEffect = null; try { return fn(); } finally { __activeEffect = prev; } }
+// Minimal context: a Provider jsx type scopes a value over its subtree
+// during expansion (flash-2013 passes the item cost ItemBubble -> Bubble).
+function __createContext(init) {
+    const ctx = { value: init };
+    const Provider = function () {};
+    Provider.__ctxProvider = ctx;
+    ctx.Provider = Provider;
+    return ctx;
+}
+function __useContext(ctx) { return ctx ? ctx.value : undefined; }
 const __hookStores = new Map();
 const __callCounts = new Map();
 let __curHooks = null;
@@ -147,6 +157,8 @@ var Stage = __host("Stage");
 var TextForm = __host("TextForm");
 var Icon = __host("Icon");
 var ItemBubble = __host("ItemBubble");
+var StatBar = __host("StatBar");
+var ChatLog = __viewStub("ChatLog");
 // Bundle-internal icon namespace (icons.ts exports): mods pass these as
 // icon props (e.g. icons_exports.RANKING_ICON); the native renderer maps
 // the marker back to a native glyph or draws the label only.
@@ -389,6 +401,17 @@ function __expand(node) {
         for (const c of listF) { const e = __expand(c); if (e) kids.push(e); }
         return { type: "#fragment", props: {}, children: kids };
     }
+    if (type && type.__ctxProvider) {
+        const ctx = type.__ctxProvider;
+        const prevValue = ctx.value;
+        ctx.value = props.value;
+        const kids = [];
+        const chP = props.children;
+        const listP = Array.isArray(chP) ? chP : (chP === undefined ? [] : [chP]);
+        for (const c of listP) { const e = __expand(c); if (e) kids.push(e); }
+        ctx.value = prevValue;
+        return { type: "#fragment", props: {}, children: kids };
+    }
     if (type && type.__nativeView) {
         const kids = [];
         const ch0 = props.children;
@@ -566,6 +589,7 @@ function __renderWrap(viewName, propsJson) {
     let comp = (p) => ({ __vnode: true, type: { __nativeView: viewName }, props: p });
     let found = false;
     for (const id of Object.keys(__clientMods)) {
+        if (!__nativeIsModOn(id)) continue;
         const c = __clientMods[id];
         for (const change of (c.views || [])) {
             if (!change || change.kind !== "wrap" || !change.view || change.view.__nativeView !== viewName) continue;
@@ -597,6 +621,7 @@ function __renderAdded(viewName, propsJson, kind) {
     __addPeeks(props, 0);
     __shimRoomProps(props);
     for (const id of Object.keys(__clientMods)) {
+        if (!__nativeIsModOn(id)) continue;
         const c = __clientMods[id];
         for (const change of (c.views || [])) {
             if (!change || !change.view || change.view.__nativeView !== viewName) continue;
@@ -1036,6 +1061,8 @@ const std::set<std::string>& canonicalNames() {
         "signal", "computed", "effect", "untracked", "useEffect", "useSignal", "useState", "useMemo",
         "useCallback", "useRef", "h", "__h", "__signal", "__computed", "__effect", "__untracked",
         "modTools", "after", "before", "wrap", "Button", "Fit", "RoomButton", "BarButton", "Stage",
+        "StatBar", "ChatLog", "ItemBubble", "layout", "dialog", "bibleOpen", "getFirebaseUserId",
+        "subscribeToFirestoreDocument", "firestoreDocument", "toInteropObject",
         "TextForm", "Icon", "ms", "paced", "playSound", "sounds", "state", "room", "mode", "page",
         "userName", "closeDialog", "createRoom", "openDialog", "openMode", "originalModes",
         "Array", "Object", "Map", "Set", "Promise", "JSON", "Math", "Number", "String", "Boolean",
@@ -1095,7 +1122,7 @@ bool argStartsWithArrowOrFunction(const std::string& args) {
 }
 
 struct Aliases {
-    std::string jsx, useEffect, signal, computed, effect, untracked, useState, fragment;
+    std::string jsx, useEffect, signal, computed, effect, untracked, useState, fragment, context, useContext;
 };
 
 Aliases inferAliases(const std::string& seg, const std::set<std::string>& declared) {
@@ -1242,6 +1269,40 @@ Aliases inferAliases(const std::string& seg, const std::set<std::string>& declar
                 out.useState = name;
             }
     }
+    // Context: VAR = CALLEE(...) where VAR.Provider is used in the segment
+    // (flash-2013's cost context); READER(VAR) calls are the use-context hook.
+    {
+        std::map<std::string, int> factoryCounts, readerCounts;
+        std::vector<std::string> ctxVars;
+        for (auto& [var, callee] : varToCallee) {
+            if (!usable(callee) || callee == out.jsx) continue;
+            if (seg.find(var + ".Provider") == std::string::npos) continue;
+            factoryCounts[callee]++;
+            ctxVars.push_back(var);
+        }
+        int best = 0;
+        for (auto& [name, n] : factoryCounts)
+            if (n > best) {
+                best = n;
+                out.context = name;
+            }
+        if (!out.context.empty()) {
+            for (auto& var : ctxVars) {
+                std::string pat = "([A-Za-z_$][\\w$]*)\\s*\\(\\s*" + var + "\\s*\\)";
+                std::regex re(pat);
+                for (std::sregex_iterator it(seg.begin(), seg.end(), re), end; it != end; ++it) {
+                    std::string name = (*it)[1].str();
+                    if (usable(name) && name != out.context && name != out.jsx) readerCounts[name]++;
+                }
+            }
+            best = 0;
+            for (auto& [name, n] : readerCounts)
+                if (n > best) {
+                    best = n;
+                    out.useContext = name;
+                }
+        }
+    }
     // effect: bare statement calls with a callback argument.
     {
         std::map<std::string, int> counts;
@@ -1293,6 +1354,8 @@ std::string aliasPrefix(const Aliases& a) {
     line(a.effect, "__effect");
     line(a.untracked, "__untracked");
     line(a.useState, "useState");
+    line(a.context, "__createContext");
+    line(a.useContext, "__useContext");
     if (!a.fragment.empty()) out += "var " + a.fragment + " = \"__fragment__\";\n";
     return out;
 }

@@ -132,7 +132,23 @@ static ItemSummary summarizeItem(const GameData& d, const ItemDef& item, const B
   return s;
 }
 
-void drawItemBubble(App& app, const ItemDef& item, float bx, float by, const BubbleOpts* o, float alpha) {
+static ojson liteItemJson(const ItemDef& item) {
+  ojson j = ojson::object();
+  j["key"] = item.key;
+  j["name"] = item.name;
+  j["price"] = item.price;
+  j["cost"] = item.cost;
+  j["element"] = item.element;
+  j["atk"] = item.atk;
+  j["def"] = item.def;
+  j["hitRate"] = item.hitRate;
+  j["ability"] = item.ability;
+  j["category"] = item.category;
+  j["imageName"] = item.imageName;
+  return j;
+}
+
+static void drawItemBubbleNative(App& app, const ItemDef& item, float bx, float by, const BubbleOpts* o, float alpha) {
   auto& p = app.p;
   BubbleOpts opts = o ? *o : BubbleOpts{};
   ItemSummary sum = summarizeItem(app.data, item, opts);
@@ -180,6 +196,46 @@ void drawItemBubble(App& app, const ItemDef& item, float bx, float by, const Bub
     std::string t = app.fmt(app.data.game("costMP"), "mp", std::to_string(item.cost));
     p.text(t, px, py + 4 + 19, 16, false, theme::lavender.withAlpha(alpha), 19, Align::Center, 50, true);
   }
+}
+
+void drawItemBubble(App& app, const ItemDef& item, float bx, float by, const BubbleOpts* o, float alpha) {
+  // Bubble wraps (flash-2013 appends an MP cost row inside the bubble)
+  // compose around the native bubble; ItemBubble wraps (flash-2013's cost
+  // context provider) compose around that.
+  auto drawBubbleWrapped = [&]() {
+    if (app.modRuntime && app.modRuntime->hasWrap("Bubble")) {
+      ojson props = ojson::object();
+      props["item"] = liteItemJson(item);
+      ModVNode node = app.modRuntime->renderWrap("Bubble", props.dump());
+      if (!node.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&app, &item, bx, by, o, alpha](float, float, float) {
+          drawItemBubbleNative(app, item, bx, by, o, alpha);
+          return 90.0f;
+        };
+        drawModVNode(app, node, bx, by, 300, 20);
+        app.nativeViewDrawer = prevDrawer;
+        return;
+      }
+    }
+    drawItemBubbleNative(app, item, bx, by, o, alpha);
+  };
+  if (app.modRuntime && app.modRuntime->hasWrap("ItemBubble")) {
+    ojson props = ojson::object();
+    props["item"] = liteItemJson(item);
+    ModVNode node = app.modRuntime->renderWrap("ItemBubble", props.dump());
+    if (!node.type.empty()) {
+      auto prevDrawer = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&drawBubbleWrapped](float, float, float) {
+        drawBubbleWrapped();
+        return 90.0f;
+      };
+      drawModVNode(app, node, bx, by, 300, 20);
+      app.nativeViewDrawer = prevDrawer;
+      return;
+    }
+  }
+  drawBubbleWrapped();
 }
 
 // ---------------------------------------------------------------- name badge / stat bar

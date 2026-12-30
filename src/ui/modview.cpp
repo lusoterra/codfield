@@ -377,8 +377,14 @@ float drawModVNode(App& app, const ModVNode& node, float x, float y, float w, fl
     }
     if (type.rfind("view:", 0) == 0) {
         // Placeholder for the native component inside a wrap replacement:
-        // the hook site installed a drawer that draws it for real.
-        if (app.nativeViewDrawer) return app.nativeViewDrawer(x, y, w);
+        // the hook site installed a drawer that draws it for real. Any
+        // children the wrap passed to Original (e.g. Bubble's appended
+        // cost row) draw below the native component.
+        if (app.nativeViewDrawer) {
+            float h = app.nativeViewDrawer(x, y, w);
+            if (!node.children.empty()) h += stackChildren(app, node, x, y + h, w, fontSize);
+            return h;
+        }
         return stackChildren(app, node, x, y, w, fontSize);
     }
     // Containers and unknown components: stack the children. A node with
