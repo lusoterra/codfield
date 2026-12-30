@@ -266,6 +266,19 @@ const mode = __signal({ key: "training", index: 0 });
 const page = __signal({ name: "menu" });
 const dialog = __signal(null);
 const bibleOpen = __signal(false);
+const layout = __signal("desktop");
+// Room objects arrive as plain JSON; the web Room class also carries
+// isAway/nameOf helpers that streamed clients call directly.
+function __shimRoom(r) {
+    if (!r || typeof r !== "object" || typeof r.isAway === "function") return r;
+    const users = () => (r.users && r.users.value) || [];
+    r.isAway = (uid) => { const u = users().find((x) => x.userId === uid); return !!(u && u.away); };
+    r.nameOf = (uid) => { const u = users().find((x) => x.userId === uid); return u ? (u.name || "") : null; };
+    return r;
+}
+function __shimRoomProps(props) {
+    if (props && typeof props === "object") __shimRoom(props.room);
+}
 function __syncDialogClosed() { dialog.value = null; }
 const userName = __signal("");
 const originalModes = { canHide: () => false };
@@ -285,6 +298,7 @@ function __refreshNativeSignals() {
             __lastRoomJson = text;
             const r = JSON.parse(text);
             __addPeeks(r, 0);
+            __shimRoom(r);
             room.value = r;
             if (r && r.page) page.value = { name: r.page };
             if (r && r.userName !== undefined) userName.value = r.userName;
@@ -368,6 +382,13 @@ function __expand(node) {
     if (typeof node !== "object") return null;
     const type = node.type;
     const props = node.props || {};
+    if (type === "__fragment__") {
+        const kids = [];
+        const chF = props.children;
+        const listF = Array.isArray(chF) ? chF : (chF === undefined ? [] : [chF]);
+        for (const c of listF) { const e = __expand(c); if (e) kids.push(e); }
+        return { type: "#fragment", props: {}, children: kids };
+    }
     if (type && type.__nativeView) {
         const kids = [];
         const ch0 = props.children;
@@ -436,6 +457,7 @@ function __renderComponent(fn, propsJson) {
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
     __addPeeks(props, 0);
+    __shimRoomProps(props);
     return JSON.stringify(__expand({ __vnode: true, type: fn, props: props }));
 }
 function __renderBible(id, name) {
@@ -540,6 +562,7 @@ function __renderWrap(viewName, propsJson) {
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
     __addPeeks(props, 0);
+    __shimRoomProps(props);
     let comp = (p) => ({ __vnode: true, type: { __nativeView: viewName }, props: p });
     let found = false;
     for (const id of Object.keys(__clientMods)) {
@@ -567,16 +590,18 @@ function __renderWrap(viewName, propsJson) {
     if (failed) return "null";
     return JSON.stringify(__expand(out));
 }
-function __renderAdded(viewName, propsJson) {
+function __renderAdded(viewName, propsJson, kind) {
     __beginRender();
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
     __addPeeks(props, 0);
+    __shimRoomProps(props);
     for (const id of Object.keys(__clientMods)) {
         const c = __clientMods[id];
         for (const change of (c.views || [])) {
             if (!change || !change.view || change.view.__nativeView !== viewName) continue;
-            if (change.kind !== "after" && change.kind !== "before") continue;
+            if (kind) { if (change.kind !== kind) continue; }
+            else if (change.kind !== "after" && change.kind !== "before") continue;
             const comp = change.added;
             if (typeof comp !== "function") continue;
             const prev = __enter(comp);
@@ -1070,7 +1095,7 @@ bool argStartsWithArrowOrFunction(const std::string& args) {
 }
 
 struct Aliases {
-    std::string jsx, useEffect, signal, computed, effect, untracked, useState;
+    std::string jsx, useEffect, signal, computed, effect, untracked, useState, fragment;
 };
 
 Aliases inferAliases(const std::string& seg, const std::set<std::string>& declared) {
@@ -1089,6 +1114,38 @@ Aliases inferAliases(const std::string& seg, const std::set<std::string>& declar
                 best = n;
                 out.jsx = name;
             }
+    }
+    // Fragment: jsx(IDENT, ...) where IDENT is the framework's fragment
+    // marker (usually "$"). It is only referenced inside components, so
+    // load-time stubbing never sees it; alias it to our fragment marker.
+    if (!out.jsx.empty()) {
+        std::string jsxEsc;
+        for (char c : out.jsx) {
+            if (c == '$' || c == '^' || c == '.' || c == '*' || c == '+' || c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '|' || c == '\\') jsxEsc += '\\';
+            jsxEsc += c;
+        }
+        std::string pat = jsxEsc + "\\s*\\(\\s*([A-Za-z_$][\\w$]*)\\s*,";
+        std::regex re(pat);
+        std::map<std::string, int> counts;
+        for (std::sregex_iterator it(seg.begin(), seg.end(), re), end; it != end; ++it) {
+            std::string name = (*it)[1].str();
+            if (usable(name)) counts[name]++;
+        }
+        auto score = [](const std::string& n) {
+            if (n == "$" || n == "Fragment") return 3;
+            if (n.size() == 1) return 2;
+            return 1;
+        };
+        int bestScore = 0, bestCount = 0;
+        for (auto& [name, n] : counts) {
+            int sc = score(name);
+            if (sc > bestScore || (sc == bestScore && n > bestCount)) {
+                bestScore = sc;
+                bestCount = n;
+                out.fragment = name;
+            }
+        }
+        if (bestScore < 2) out.fragment.clear();
     }
     // Assignments var = callee( for signal/computed detection.
     std::map<std::string, std::string> varToCallee;
@@ -1236,6 +1293,7 @@ std::string aliasPrefix(const Aliases& a) {
     line(a.effect, "__effect");
     line(a.untracked, "__untracked");
     line(a.useState, "useState");
+    if (!a.fragment.empty()) out += "var " + a.fragment + " = \"__fragment__\";\n";
     return out;
 }
 
@@ -1550,14 +1608,17 @@ std::vector<ModVNode> ModRuntime::renderButtons(const std::string& kind) {
     return out;
 }
 
-ModVNode ModRuntime::renderAdded(const std::string& viewName, const std::string& propsJson) {
+ModVNode ModRuntime::renderAdded(const std::string& viewName, const std::string& propsJson, const std::string& kind) {
     if (!available()) return ModVNode{};
-    std::string key = "added\n" + viewName + "\n" + propsJson;
+    std::string key = "added\n" + viewName + "\n" + kind + "\n" + propsJson;
     auto cit = impl_->renderCache.find(key);
     if (cit != impl_->renderCache.end()) return cit->second;
     std::string json;
-    std::string call = "__renderAdded(" + jsStringLiteral(viewName) + ", " + jsStringLiteral(propsJson) + ")";
-    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") return ModVNode{};
+    std::string call = "__renderAdded(" + jsStringLiteral(viewName) + ", " + jsStringLiteral(propsJson) + ", " + jsStringLiteral(kind) + ")";
+    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") {
+        impl_->renderCache[key] = ModVNode{};
+        return ModVNode{};
+    }
     if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods[view] added %s: %.800s\n", viewName.c_str(), json.c_str());
     try {
         ModVNode node = vnodeFromJson(ojson::parse(json));
@@ -1575,7 +1636,10 @@ ModVNode ModRuntime::renderWrap(const std::string& viewName, const std::string& 
     if (cit != impl_->renderCache.end()) return cit->second;
     std::string json;
     std::string call = "__renderWrap(" + jsStringLiteral(viewName) + ", " + jsStringLiteral(propsJson) + ")";
-    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") return ModVNode{};
+    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") {
+        impl_->renderCache[key] = ModVNode{};
+        return ModVNode{};
+    }
     if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods[view] wrap %s: %.300s\n", viewName.c_str(), json.c_str());
     try {
         ModVNode node = vnodeFromJson(ojson::parse(json));

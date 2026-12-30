@@ -393,9 +393,26 @@ static void drawBoard(App& app, Battle& b, PreviewState& preview) {
   // Banners.
   if (b.board.banner == "opening") {
     float x = 20, y = BY + 110, w = 2 * HALF - 40;
-    p.rect(x, y, w, 200, theme::brand, 25);
-    std::string text = replaceAll(app.data.game("opening"), "<br>", "\n");
-    p.text(text, x, y + 30, 48, true, theme::mint, 75, Align::Center, w, false, true);
+    auto drawNativeOpening = [&]() {
+      p.rect(x, y, w, 200, theme::brand, 25);
+      std::string text = replaceAll(app.data.game("opening"), "<br>", "\n");
+      p.text(text, x, y + 30, 48, true, theme::mint, 75, Align::Center, w, false, true);
+    };
+    bool wrapped = false;
+    if (app.modRuntime && app.modRuntime->hasWrap("OpeningBanner")) {
+      ModVNode node = app.modRuntime->renderWrap("OpeningBanner", "{}");
+      if (!node.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&drawNativeOpening](float, float, float) {
+          drawNativeOpening();
+          return 200.0f;
+        };
+        drawModVNode(app, node, x, y, w, 24);
+        app.nativeViewDrawer = prevDrawer;
+        wrapped = true;
+      }
+    }
+    if (!wrapped) drawNativeOpening();
   } else if (b.board.banner == "apocalypse") {
     float x = 20, y = BY + 135, w = 2 * HALF - 40;
     p.rect(x, y, w, 150, theme::ink, 25);
@@ -428,7 +445,7 @@ static void drawCurseCard(App& app, const std::string& curse, float x, float y) 
   p.text(app.data.text("curseNames", curse), x + 10, y + 60, 60, true, theme::text, 80, Align::Center, 260, true, false, theme::neutral);
 }
 
-static void drawEffects(App& app, Battle& b) {
+static void drawEffectsNative(App& app, Battle& b) {
   auto& p = app.p;
   const double t = (double)app.frameNow;
   for (EffectState& e : b.effects) {
@@ -644,6 +661,25 @@ static void drawEffects(App& app, Battle& b) {
   }
 }
 
+static void drawEffects(App& app, Battle& b) {
+  if (app.modRuntime && app.modRuntime->hasWrap("EffectsView")) {
+    ojson props = ojson::object();
+    props["battle"] = app.liteBattleJson();
+    ModVNode node = app.modRuntime->renderWrap("EffectsView", props.dump());
+    if (!node.type.empty()) {
+      auto prevDrawer = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&app, &b](float, float, float) {
+        drawEffectsNative(app, b);
+        return 300.0f;
+      };
+      drawModVNode(app, node, 20, BY + 55, 2 * HALF - 40, 24);
+      app.nativeViewDrawer = prevDrawer;
+      return;
+    }
+  }
+  drawEffectsNative(app, b);
+}
+
 // ---------------------------------------------------------------- hand
 
 struct CardLabel {
@@ -813,7 +849,7 @@ static void drawHandCard(App& app, Battle& b, HandCardState& card, float x, floa
   }
 }
 
-static void drawHand(App& app, Battle& b, PreviewState& preview) {
+static void drawHandNative(App& app, Battle& b, PreviewState& preview) {
   auto& p = app.p;
   const double t = (double)app.frameNow;
   int count = (int)b.hand.size();
@@ -855,7 +891,33 @@ static void drawHand(App& app, Battle& b, PreviewState& preview) {
   if (b.hasTrade) {
     HandCardState& trade = b.tradeCard;
     drawHandCard(app, b, trade, 2 * HALF - 14, BY + 367, true, &preview);
+    // Streamed mods' additions after the trade card (flash-look's pray card).
+    if (app.modRuntime) {
+      ojson props = ojson::object();
+      props["battle"] = app.liteBattleJson();
+      ModVNode added = app.modRuntime->renderAdded("TradeCard", props.dump(), "after");
+      if (!added.type.empty()) drawModVNode(app, added, 2 * HALF - 14, BY + 367, 80, 24);
+    }
   }
+}
+
+static void drawHand(App& app, Battle& b, PreviewState& preview) {
+  if (app.modRuntime && app.modRuntime->hasWrap("HandView")) {
+    ojson props = ojson::object();
+    props["battle"] = app.liteBattleJson();
+    ModVNode node = app.modRuntime->renderWrap("HandView", props.dump());
+    if (!node.type.empty()) {
+      auto prevDrawer = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&app, &b, &preview](float, float, float) {
+        drawHandNative(app, b, preview);
+        return 400.0f;
+      };
+      drawModVNode(app, node, 10, BY + 367, 2 * HALF - 20, 24);
+      app.nativeViewDrawer = prevDrawer;
+      return;
+    }
+  }
+  drawHandNative(app, b, preview);
 }
 
 // ---------------------------------------------------------------- roster
@@ -948,6 +1010,33 @@ static void drawRoster(App& app, Battle& b) {
       }
     }
     };
+    // StatRow wraps/additions (flash-look's row frame, flash-2013's status
+    // markers) compose around the native row.
+    auto drawStatRow = [&]() {
+      ojson props = ojson::object();
+      props["battle"] = app.liteBattleJson();
+      props["fighter"] = app.liteFighterJson(f);
+      if (app.modRuntime && app.modRuntime->hasWrap("StatRow")) {
+        ModVNode wrapped = app.modRuntime->renderWrap("StatRow", props.dump());
+        if (!wrapped.type.empty()) {
+          auto prevDrawer = app.nativeViewDrawer;
+          app.nativeViewDrawer = [&drawNativeRow, rowH](float, float, float) {
+            drawNativeRow();
+            return rowH;
+          };
+          drawModVNode(app, wrapped, rx, ry, 340 * unit, 25 * unit);
+          app.nativeViewDrawer = prevDrawer;
+          ModVNode added = app.modRuntime->renderAdded("StatRow", props.dump(), "after");
+          if (!added.type.empty()) drawModVNode(app, added, rx, ry + rowH + 2, 340 * unit, 20 * unit);
+          return;
+        }
+      }
+      drawNativeRow();
+      if (app.modRuntime) {
+        ModVNode added = app.modRuntime->renderAdded("StatRow", props.dump(), "after");
+        if (!added.type.empty()) drawModVNode(app, added, rx, ry + rowH + 2, 340 * unit, 20 * unit);
+      }
+    };
     bool drawn = false;
     if (!miraclesTable && app.modRuntime && app.modRuntime->hasWrap("FighterRow")) {
       ojson props = ojson::object();
@@ -956,8 +1045,8 @@ static void drawRoster(App& app, Battle& b) {
       ModVNode wrapped = app.modRuntime->renderWrap("FighterRow", props.dump());
       if (!wrapped.type.empty()) {
         auto prevDrawer = app.nativeViewDrawer;
-        app.nativeViewDrawer = [&drawNativeRow, rowH](float, float, float) {
-          drawNativeRow();
+        app.nativeViewDrawer = [&drawStatRow, rowH](float, float, float) {
+          drawStatRow();
           return rowH;
         };
         drawModVNode(app, wrapped, rx, ry, 340 * unit, 25 * unit);
@@ -965,7 +1054,7 @@ static void drawRoster(App& app, Battle& b) {
         drawn = true;
       }
     }
-    if (!drawn) drawNativeRow();
+    if (!drawn) drawStatRow();
   }
   // Miracles button.
   float bx = rosterX + 90, by = rosterY + 360;
@@ -1001,6 +1090,14 @@ static void drawCommandUi(App& app, Battle& b) {
   }
   if (b.hasExchange) {
     float x = HALF - 140, y = BY;
+    // Streamed mods' additions before the exchange controls (flash-look's
+    // exchange stat bar).
+    if (app.modRuntime) {
+      ojson props = ojson::object();
+      props["battle"] = app.liteBattleJson();
+      ModVNode added = app.modRuntime->renderAdded("ExchangeControls", props.dump(), "before");
+      if (!added.type.empty()) drawModVNode(app, added, x, y, 440, 24);
+    }
     drawStatBar(app, b.self() ? b.self()->team : 0, b.exchangeHp, b.exchangeMp, b.exchangeCp, x, y + 180, 440, 50);
     const Rules& r = app.data.rules();
     struct Step { int amount; float top; };
@@ -1058,21 +1155,28 @@ static void drawCommandUi(App& app, Battle& b) {
       // Streamed mods wrap/extend the result actions (tournament's
       // ready/rematch buttons, replays' save actions); the native
       // Finish Battle button draws as Original inside the placeholder.
+      // Wrap and after additions compose, like the web registry: the
+      // wrapped component first, then the additions below it.
       ojson props = ojson::object();
       props["battle"] = app.liteBattleJson();
+      props["room"] = app.liteRoomJson();
       ModVNode node;
-      if (app.modRuntime->hasWrap("ResultAction"))
-        node = app.modRuntime->renderWrap("ResultAction", props.dump());
-      else
-        node = app.modRuntime->renderAdded("ResultAction", props.dump());
+      if (app.modRuntime->hasWrap("ResultAction")) node = app.modRuntime->renderWrap("ResultAction", props.dump());
+      ModVNode added = app.modRuntime->renderAdded("ResultAction", props.dump());
+      float resultY = BY + 340;
       if (!node.type.empty()) {
         auto prevDrawer = app.nativeViewDrawer;
         app.nativeViewDrawer = [&drawNativeResult](float, float, float) {
           drawNativeResult();
           return 90.0f;
         };
-        drawModVNode(app, node, HALF - 240, BY + 340, 480, 24);
+        float h = drawModVNode(app, node, HALF - 240, resultY, 480, 24);
         app.nativeViewDrawer = prevDrawer;
+        if (!added.type.empty()) drawModVNode(app, added, HALF - 240, resultY + h + 8, 480, 24);
+        handled = true;
+      } else if (!added.type.empty()) {
+        drawNativeResult();
+        drawModVNode(app, added, HALF - 240, resultY + 98, 480, 24);
         handled = true;
       }
     }
@@ -1131,7 +1235,39 @@ static void drawBattleScreenNative(App& app) {
   }
   // Clip battle content to the stage body.
   PreviewState preview;
-  drawBoard(app, b, preview);
+  {
+    // BoardView before/wrap/after additions (flash-look's thinking and
+    // game-over overlays, dungeon's defeat board).
+    ojson boardProps = ojson::object();
+    boardProps["battle"] = app.liteBattleJson();
+    bool boardHandled = false;
+    if (app.modRuntime) {
+      ModVNode before = app.modRuntime->renderAdded("BoardView", boardProps.dump(), "before");
+      if (!before.type.empty()) drawModVNode(app, before, 20, BY + 50, 2 * HALF - 40, 24);
+      if (app.modRuntime->hasWrap("BoardView")) {
+        ModVNode node = app.modRuntime->renderWrap("BoardView", boardProps.dump());
+        if (!node.type.empty()) {
+          auto prevDrawer = app.nativeViewDrawer;
+          app.nativeViewDrawer = [&app, &b, &preview](float, float, float) {
+            drawBoard(app, b, preview);
+            return 430.0f;
+          };
+          drawModVNode(app, node, 20, BY + 55, 2 * HALF - 40, 24);
+          app.nativeViewDrawer = prevDrawer;
+          boardHandled = true;
+        }
+      }
+      ModVNode after = app.modRuntime->renderAdded("BoardView", boardProps.dump(), "after");
+      if (!after.type.empty()) drawModVNode(app, after, 20, BY + 55, 2 * HALF - 40, 24);
+      if (boardHandled) {
+        // Board already drawn as Original (or replaced by the wrap).
+      } else {
+        drawBoard(app, b, preview);
+        boardHandled = true;
+      }
+    }
+    if (!boardHandled) drawBoard(app, b, preview);
+  }
   drawEffects(app, b);
   if (b.hasStarted) drawHand(app, b, preview);
   drawRoster(app, b);

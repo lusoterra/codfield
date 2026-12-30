@@ -151,6 +151,10 @@ class App {
   // wrapped vnode tree; set by the hook site for the duration of the draw.
   std::function<float(float x, float y, float w)> nativeViewDrawer;
   ojson liteBattleJson();
+  // Per-frame cache: battle hooks rebuild this JSON many times a frame.
+  uint64_t liteBattleCacheFrame = ~0ull;
+  void* liteBattleCacheBattle = nullptr;
+  ojson liteBattleCacheValue;
   ojson liteRoomJson();
   ojson liteFighterJson(const FighterState& f);
   std::string pendingModScreenId, pendingModScreen, pendingModScreenProps;

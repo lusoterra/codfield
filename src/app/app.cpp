@@ -613,10 +613,28 @@ ojson App::liteFighterJson(const FighterState& f) {
     ojson hp = ojson::object();
     hp["value"] = f.hp;
     j["hp"] = hp;
+    ojson mp = ojson::object();
+    mp["value"] = f.mp;
+    j["mp"] = mp;
+    ojson cp = ojson::object();
+    cp["value"] = f.cp;
+    j["cp"] = cp;
+    ojson stats = ojson::object();
+    stats["hp"] = f.hp;
+    stats["mp"] = f.mp;
+    stats["cp"] = f.cp;
+    ojson statsWrap = ojson::object();
+    statsWrap["value"] = stats;
+    j["stats"] = statsWrap;
+    ojson guardian = ojson::object();
+    guardian["value"] = f.hasGuardian && !f.guardian.empty() ? ojson(f.guardian) : ojson(nullptr);
+    j["guardian"] = guardian;
+    j["isHidden"] = f.fog != "clear";
     return j;
 }
 
 ojson App::liteBattleJson() {
+    if (liteBattleCacheFrame == frameNow && liteBattleCacheBattle == (void*)battle.get()) return liteBattleCacheValue;
     ojson battleValue = ojson::object();
     ojson inner = ojson::object();
     std::string phase;
@@ -645,6 +663,9 @@ ojson App::liteBattleJson() {
     ojson aimWrap = ojson::object();
     aimWrap["value"] = battle && battle->aimFighter >= 0 ? ojson(battle->aimFighter) : ojson(nullptr);
     inner["aim"] = aimWrap;
+    ojson exchangeWrap = ojson::object();
+    exchangeWrap["value"] = battle && battle->hasExchange;
+    inner["exchange"] = exchangeWrap;
     ojson command = ojson::object();
     command["value"] = inner;
     ojson isOver = ojson::object();
@@ -655,6 +676,7 @@ ojson App::liteBattleJson() {
     command["phase"] = phaseObj;
     command["chosen"] = chosenWrap;
     command["aim"] = aimWrap;
+    command["exchange"] = exchangeWrap;
     battleValue["command"] = command;
     battleValue["self"] = battle && battle->self() ? liteFighterJson(*battle->self()) : ojson(nullptr);
     ojson shownWrap = ojson::object();
@@ -670,7 +692,137 @@ ojson App::liteBattleJson() {
     }
     fighters["all"] = all;
     fighters["alive"] = alive;
+    ojson winners = ojson::array();
+    if (battle) {
+        for (int id : battle->board.winners) {
+            FighterState* wf = battle->fighter(id);
+            if (wf) winners.push_back(liteFighterJson(*wf));
+        }
+    }
+    fighters["winners"] = winners;
     battleValue["fighters"] = fighters;
+    // Board shape streamed battle wraps read (dungeon's ending check,
+    // flash-look's thinking/game-over additions).
+    {
+        ojson board = ojson::object();
+        board["attackSide"] = battle ? battle->board.attackSide : 0;
+        board["targetSide"] = battle ? battle->board.targetSideIndex() : 1;
+        ojson endingWrap = ojson::object();
+        if (battle && battle->board.ending) {
+            ojson ending = ojson::object();
+            ojson winners = ojson::array();
+            for (int id : battle->board.winners) {
+                FighterState* wf = battle->fighter(id);
+                ojson w = ojson::object();
+                ojson wt = ojson::object();
+                wt["key"] = wf ? wf->team : 0;
+                w["team"] = wt;
+                w["id"] = id;
+                winners.push_back(w);
+            }
+            ending["winners"] = winners;
+            endingWrap["value"] = ending;
+        } else {
+            endingWrap["value"] = nullptr;
+        }
+        board["ending"] = endingWrap;
+        ojson cardsWrap = ojson::object();
+        ojson sides = ojson::array();
+        for (int s = 0; s < 2; s++) {
+            ojson arr = ojson::array();
+            if (battle) {
+                for (auto& c : battle->board.cards[s]) {
+                    ojson e = ojson::object();
+                    e["key"] = c.key;
+                    e["modelId"] = c.modelId;
+                    arr.push_back(e);
+                }
+            }
+            sides.push_back(arr);
+        }
+        cardsWrap["value"] = sides;
+        board["cards"] = cardsWrap;
+        ojson badgesWrap = ojson::object();
+        ojson badges = ojson::array();
+        for (int s = 0; s < 2; s++) {
+            ojson b = ojson::object();
+            FighterState* bf = battle && battle->board.badgeFighter[s] >= 0 ? battle->fighter(battle->board.badgeFighter[s]) : nullptr;
+            b["fighter"] = bf ? liteFighterJson(*bf) : ojson(nullptr);
+            badges.push_back(b);
+        }
+        badgesWrap["value"] = badges;
+        board["badges"] = badgesWrap;
+        battleValue["board"] = board;
+    }
+    // Currently playing effects (flash-look's EffectsView wrap maps these).
+    {
+        ojson playing = ojson::array();
+        if (battle) {
+            for (auto& e : battle->effects) {
+                ojson entry = ojson::object();
+                entry["key"] = e.key;
+                ojson eff = ojson::object();
+                eff["kind"] = e.kind;
+                eff["word"] = e.word;
+                eff["outcome"] = e.word;
+                eff["side"] = e.side;
+                eff["to"] = e.side;
+                eff["amount"] = e.amount;
+                eff["isDark"] = e.dark;
+                eff["dark"] = e.dark;
+                eff["modelId"] = e.modelId;
+                eff["stat"] = e.stat;
+                if (e.kind == "damage" && e.dark) eff["kind"] = "damage";
+                entry["effect"] = eff;
+                playing.push_back(entry);
+            }
+        }
+        ojson playingWrap = ojson::object();
+        playingWrap["value"] = playing;
+        ojson effects = ojson::object();
+        effects["playing"] = playingWrap;
+        battleValue["effects"] = effects;
+    }
+    // Hand shape for hand wraps (flash-look's FlashHand, PrayCard).
+    {
+        auto handCardJson = [](const HandCardState& c) {
+            ojson e = ojson::object();
+            e["key"] = c.key;
+            ojson place = ojson::object();
+            place["from"] = c.used ? "end" : "start";
+            place["index"] = c.place;
+            ojson placeWrap = ojson::object();
+            placeWrap["value"] = place;
+            e["place"] = placeWrap;
+            e["entry"] = nullptr;
+            ojson usedWrap = ojson::object();
+            usedWrap["value"] = c.used;
+            e["used"] = usedWrap;
+            ojson modelWrap = ojson::object();
+            modelWrap["value"] = c.modelId > 0 ? ojson(c.modelId) : ojson(nullptr);
+            e["model"] = modelWrap;
+            return e;
+        };
+        ojson cards = ojson::array();
+        if (battle) for (auto& c : battle->hand) cards.push_back(handCardJson(c));
+        ojson cardsWrap = ojson::object();
+        cardsWrap["value"] = cards;
+        ojson tradeWrap = ojson::object();
+        tradeWrap["value"] = battle && battle->hasTrade ? handCardJson(battle->tradeCard) : ojson(nullptr);
+        ojson hand = ojson::object();
+        hand["cards"] = cardsWrap;
+        hand["trade"] = tradeWrap;
+        bool hasWeapon = false;
+        if (battle && battle->hasTrade && battle->tradeCard.modelId > 0) {
+            const ItemDef* td = data.cardOrNull(battle->tradeCard.modelId);
+            hasWeapon = td && td->isWeapon();
+        }
+        hand["hasWeapon"] = hasWeapon;
+        battleValue["hand"] = hand;
+    }
+    liteBattleCacheFrame = frameNow;
+    liteBattleCacheBattle = (void*)battle.get();
+    liteBattleCacheValue = battleValue;
     return battleValue;
 }
 
@@ -2147,6 +2299,12 @@ void App::drawDialogs() {
     case Dialog::Language: drawDialogLanguage(); break;
     default: break;
   }
+  // Streamed mods' additions after the dialog host (flash-look's cancel
+  // button under the dialog).
+  if (modRuntime && dialog != Dialog::None) {
+    ModVNode added = modRuntime->renderAdded("DialogHost", "{}", "after");
+    if (!added.type.empty()) drawModVNode(*this, added, 440, 648, 200, 24);
+  }
 }
 
 // ---------------------------------------------------------------- bars
@@ -2202,6 +2360,15 @@ void App::drawTopBar() {
   }
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle || screen == Screen::Lobby || screen == Screen::Queue)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
+  // Streamed mods' additions after the private (room) bar: flash-look's
+  // user-list toggle sits beside the title in room screens.
+  if (modRuntime && !roomId.empty() &&
+      (screen == Screen::Lobby || screen == Screen::Training || screen == Screen::Battle || screen == Screen::Queue)) {
+    ojson props = ojson::object();
+    props["room"] = liteRoomJson();
+    ModVNode added = modRuntime->renderAdded("PrivateBar", props.dump(), "after");
+    if (!added.type.empty()) drawModVNode(*this, added, 470, 2, 110, 20);
+  }
   // Doom counter (G.F.) shown during a battle.
   if (screen == Screen::Battle && battle && battle->hasStarted) {
     bool limited = battle->doomLimit >= 0;

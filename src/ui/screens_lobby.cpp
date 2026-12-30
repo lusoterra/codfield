@@ -39,6 +39,11 @@ static void drawLobbyNative(App& app) {
   auto& p = app.p;
   drawBackdropImage(app, "/images/screens/room.webp");
   const float BY = 30;
+  // Streamed mods' additions after the room page (flash-look's ground text).
+  if (app.modRuntime) {
+    ModVNode added = app.modRuntime->renderAdded("RoomPage", "{}", "after");
+    if (!added.type.empty()) drawModVNode(app, added, 20, BY + 500, 500, 20);
+  }
   const Rules& rules = app.data.rules();
   const RoomState& lobby = app.roomState;
   std::string selfUid = app.api.identity().uid;
@@ -113,7 +118,7 @@ static void drawLobbyNative(App& app) {
   }
 
   // Entries in the middle: nine rows per column.
-  {
+  auto drawNativeEntries = [&]() {
     int places = std::max(rules.maxPlayers, (int)lobby.entries.size());
     int cols = std::max(1, (places + 8) / 9);
     float colW = 280.0f / cols;
@@ -144,6 +149,35 @@ static void drawLobbyNative(App& app) {
         p.rect(x, y, colW - 5, 30, Color(0, 0, 0, 0.12f), 15, 1, theme::brand);
       }
     }
+  };
+  {
+    bool entriesDrawn = false;
+    if (app.modRuntime && app.modRuntime->hasWrap("Entries")) {
+      ojson props = ojson::object();
+      props["room"] = app.liteRoomJson();
+      ojson lobbyObj = ojson::object();
+      ojson entriesArr = ojson::array();
+      for (auto& e : lobby.entries) {
+        ojson eo = ojson::object();
+        eo["userId"] = e.userId;
+        eo["team"] = e.team;
+        entriesArr.push_back(eo);
+      }
+      lobbyObj["entries"] = entriesArr;
+      props["lobby"] = lobbyObj;
+      ModVNode node = app.modRuntime->renderWrap("Entries", props.dump());
+      if (!node.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&drawNativeEntries](float, float, float) {
+          drawNativeEntries();
+          return 350.0f;
+        };
+        drawModVNode(app, node, 400, gy + 70, 280, 24);
+        app.nativeViewDrawer = prevDrawer;
+        entriesDrawn = true;
+      }
+    }
+    if (!entriesDrawn) drawNativeEntries();
   }
 
   // Room buttons column (Apocalypse / Mods / Lock), left under the Solo button.
@@ -236,7 +270,7 @@ static void drawLobbyNative(App& app) {
   }
 
   // People in the room, bottom-right (click a name to kick them, owner only).
-  {
+  auto drawNativeUsers = [&]() {
     int perColumn = 6;
     int n = (int)lobby.users.size();
     for (int i = 0; i < n; i++) {
@@ -259,6 +293,25 @@ static void drawLobbyNative(App& app) {
         }
       }
     }
+  };
+  {
+    bool usersDrawn = false;
+    if (app.modRuntime && app.modRuntime->hasWrap("UserList")) {
+      ojson props = ojson::object();
+      props["room"] = app.liteRoomJson();
+      ModVNode node = app.modRuntime->renderWrap("UserList", props.dump());
+      if (!node.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&drawNativeUsers](float, float, float) {
+          drawNativeUsers();
+          return 140.0f;
+        };
+        drawModVNode(app, node, 700, BY + 430, 360, 20);
+        app.nativeViewDrawer = prevDrawer;
+        usersDrawn = true;
+      }
+    }
+    if (!usersDrawn) drawNativeUsers();
   }
 }
 

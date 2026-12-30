@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 namespace gf {
@@ -44,6 +45,11 @@ void drawHome(App& app) {
     app.refreshReplayList();
     app.replayOpen = true;
     app.pageScroll = 0;
+  }
+  // Streamed mods' additions after the home page (flash-look's credits).
+  if (app.modRuntime) {
+    ModVNode added = app.modRuntime->renderAdded("Home", "{}", "after");
+    if (!added.type.empty()) drawModVNode(app, added, 300, replays.y + replays.h + 16, 480, 20);
   }
 
   // Connection feedback at the bottom of the page (not shown while offline

@@ -91,7 +91,8 @@ public:
     std::vector<ModVNode> renderButtons(const std::string& kind);
     // The added component of an after/before view change for `viewName`
     // (first loaded on-mod wins), rendered with the given props JSON.
-    ModVNode renderAdded(const std::string& viewName, const std::string& propsJson);
+    // `kind` selects "before" or "after" additions (empty = either).
+    ModVNode renderAdded(const std::string& viewName, const std::string& propsJson, const std::string& kind = "");
     // A wrap view change for `viewName` rendered with the native component
     // as Original (drawn by the native site as a view:<name> placeholder).
     ModVNode renderWrap(const std::string& viewName, const std::string& propsJson);

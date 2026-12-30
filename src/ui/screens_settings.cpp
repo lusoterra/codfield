@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "ui/icons.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 namespace gf {
@@ -291,6 +292,12 @@ void drawCreditsPage(App& app) {
     y += nameH + valH + space;
   };
   credit(app.data.text("settings", "design"), app.data.text("settings", "designCredit"), true, 6);
+  // Streamed mods' additions before the credits link button (save-account's
+  // save/load account buttons).
+  if (app.modRuntime) {
+    ModVNode added = app.modRuntime->renderAdded("CreditsButton", "{}", "before");
+    if (!added.type.empty()) y += drawModVNode(app, added, 340, y, 400, 22) + 10;
+  }
   {
     Rect b{410, y, 260, 56};
     p.rect(b.x, b.y, b.w, b.h, theme::leaf, 14);
