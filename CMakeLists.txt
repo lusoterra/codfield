@@ -19,6 +19,7 @@ pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(RSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
+pkg_check_modules(MOZJS REQUIRED IMPORTED_TARGET mozjs-140)
 
 
 add_executable(godfield
@@ -32,6 +33,7 @@ add_executable(godfield
   src/net/client.cpp
   src/game/catalog.cpp
   src/game/modstream.cpp
+  src/game/modruntime.cpp
   src/game/snapshot.cpp
   src/game/engine.cpp
   src/audio/audio.cpp
@@ -47,6 +49,7 @@ add_executable(godfield
   src/ui/screens_bible.cpp
   src/ui/screens_replay.cpp
   src/ui/screens_lobby.cpp
+  src/ui/modview.cpp
   src/platform.cpp
 )
 
@@ -81,6 +84,7 @@ target_link_libraries(godfield PRIVATE
   PkgConfig::CURL
   PkgConfig::CAIRO
   PkgConfig::RSVG
+  PkgConfig::MOZJS
   dl pthread
 )
 
@@ -89,6 +93,7 @@ target_compile_options(godfield PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno
 configure_file(${CMAKE_SOURCE_DIR}/src/config.h.in ${CMAKE_BINARY_DIR}/src/config.h)
 target_include_directories(godfield PRIVATE ${CMAKE_BINARY_DIR}/src)
 
+enable_testing()
 add_subdirectory(tests)
 
 install(TARGETS godfield RUNTIME DESTINATION bin)

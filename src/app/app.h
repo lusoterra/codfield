@@ -9,6 +9,7 @@
 #include "app/battle.h"
 #include "audio/audio.h"
 #include "game/catalog.h"
+#include "game/modruntime.h"
 #include "gfx/image.h"
 #include "gfx/painter.h"
 #include "gfx/text.h"
@@ -39,6 +40,7 @@ enum class Dialog {
 
 struct LaunchOptions {
   std::string screenshot;
+  std::string replayPath;
   int frames = 0;
   std::string serverOverride;
   std::string nameOverride;
@@ -114,6 +116,7 @@ class App {
   bool bibleOpen = false;
   int biblePage = 0;
   float bibleScroll = 0;
+  float bibleIndexScroll = 0;
   bool privacyOpen = false;
   bool creditsOpen = false;
   float pageScroll = 0;
@@ -141,6 +144,8 @@ class App {
   ojson userCount = ojson::object();
   int userCountWatch = 0;
   int roomWatch = 0;
+  std::unique_ptr<ModRuntime> modRuntime; // streamed client mods (custom servers)
+  std::string pendingModScreenId, pendingModScreen, pendingModScreenProps;
   std::string roomMode;
   std::string roomId;
   bool roomMember = false;
@@ -193,6 +198,7 @@ class App {
   std::string kickUserId, kickUserName;
   std::vector<std::string> roomModsOn;
   ojson roomModsSettings = ojson::object();
+  bool trainingModsApplied = false; // persisted training mods sent once per room
   // Replay recording (live snapshots) and playback state.
   bool replayActive = false;
   bool replayOpen = false;
@@ -234,7 +240,9 @@ class App {
   bool pressed(const Rect& r) const;
   bool clicked(const Rect& r) const;
   bool takeClick(const Rect& r); // click consumed for the current layer
-  void play(const std::string& sound) { audio.play(sound); }
+  void play(const std::string& sound) { playModSound(sound); }
+  // Plays a sound by web name, honoring streamed mods' sound overrides.
+  void playModSound(const std::string& name);
   void saveConfig();
   void showToast(const std::string& msg, double seconds = 3.0);
   // Account export/import (settings): JSON of {server, uid, token, refresh, expiresAt}.

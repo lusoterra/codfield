@@ -10,6 +10,7 @@
 
 #include "game/catalog.h"
 #include "game/model.h"
+#include "game/modruntime.h"
 #include "util.h"
 
 namespace gf {
@@ -167,6 +168,7 @@ struct EffectState {
   double updatedAt = 0;
   int beforeHp = 0, beforeMp = 0, beforeCp = 0;
   int afterHp = 0, afterMp = 0, afterCp = 0;
+  std::shared_ptr<ModVNode> modNode; // streamed mod event picture (kind "modevent")
 };
 
 struct PanelState {

@@ -52,4 +52,10 @@ void Audio::play(const std::string& name) {
   ma_engine_play_sound(engine, path.c_str(), nullptr);
 }
 
+void Audio::playFile(const std::string& path) {
+  if (!engine_ || muted_ || volume_ == 0 || path.empty()) return;
+  auto* engine = static_cast<ma_engine*>(engine_);
+  ma_engine_play_sound(engine, path.c_str(), nullptr);
+}
+
 } // namespace gf

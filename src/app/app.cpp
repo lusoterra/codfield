@@ -168,19 +168,23 @@ bool App::saveReplayToFile() {
 bool App::playReplayFile(const std::string& path) {
   try {
     ojson j = ojson::parse(readFile(path));
-    if (!j.is_object() || !j.contains("snapshots") || !j["snapshots"].is_array() || j["snapshots"].empty())
-      throw std::runtime_error("bad replay shape");
-    std::string mode = (j.contains("mode") && j["mode"].is_string()) ? j["mode"].get<std::string>() : std::string("training");
-    if (mode.empty()) mode = "training";
-    std::string selfUid = (j.contains("selfUserId") && j["selfUserId"].is_string())
-                              ? j["selfUserId"].get<std::string>()
-                              : api.identity().uid;
+    ReplayFrames replay;
+    if (!parseReplayFrames(j, replay)) throw std::runtime_error("bad replay shape");
+    std::string mode = replay.mode;
+    std::string selfUid;
+    if (!replay.webFormat && j.contains("selfUserId") && j["selfUserId"].is_string())
+      selfUid = j["selfUserId"].get<std::string>();
+    else
+      selfUid = pickReplaySelfUid(replay.frames[0], api.identity().uid);
     // Swap in the replay's own mods/setup so its cards resolve correctly,
-    // restoring the live session's mods on exit.
+    // restoring the live session's mods on exit. Web-format replays carry
+    // neither, so keep the session's mods and the mode's default setup.
     replayPrevModsJson = lastModsJson;
-    if (j.contains("mods") && j["mods"].is_object()) data.setMods(j["mods"]);
-    else data.setMods(ojson());
-    if (j.contains("setup") && j["setup"].is_object())
+    if (!replay.webFormat) {
+      if (j.contains("mods") && j["mods"].is_object()) data.setMods(j["mods"]);
+      else data.setMods(ojson());
+    }
+    if (!replay.webFormat && j.contains("setup") && j["setup"].is_object())
       data.enterSetup(mode, parseRoomSetup(j["setup"]));
     else
       data.enterSetup(mode, std::nullopt);
@@ -191,15 +195,12 @@ bool App::playReplayFile(const std::string& path) {
     roomMember = false;
     joiningRoom = false;
     roomHasGame = true;
-    GameState first = decodeGameState(j["snapshots"][0]);
+    GameState first = decodeGameState(replay.frames[0]);
     battle = std::make_unique<Battle>(*this, first, selfUid, mode);
     replayActive = true;
     replayOpen = false;
     screen = Screen::Battle;
-    for (size_t i = 1; i < j["snapshots"].size(); i++) {
-      if (!j["snapshots"][i].is_object()) continue;
-      battle->receive(decodeGameState(j["snapshots"][i]));
-    }
+    for (size_t i = 1; i < replay.frames.size(); i++) battle->receive(decodeGameState(replay.frames[i]));
     return true;
   } catch (...) {
     battle.reset();
@@ -229,6 +230,7 @@ void App::pickReplayFile() {
 
 bool App::init(int argc, char** argv) {
   opts.screenshot = argValue(argc, argv, "--screenshot");
+  opts.replayPath = argValue(argc, argv, "--replay");
   opts.serverOverride = argValue(argc, argv, "--server");
   opts.nameOverride = argValue(argc, argv, "--name");
   opts.languageOverride = argValue(argc, argv, "--lang");
@@ -476,6 +478,27 @@ void App::toggleSettings() {
 
 // ---------------------------------------------------------------- network
 
+void App::playModSound(const std::string& name) {
+    if (modRuntime) {
+        if (auto url = modRuntime->soundOverride(name)) {
+            if (!url->empty() && (*url)[0] == '/' && !server.official) {
+                std::string dir = pathJoin(cacheDir(), "mod-sounds");
+                ensureDir(dir);
+                std::string file = pathJoin(dir, std::to_string(std::hash<std::string>{}(*url)) + ".mp3");
+                if (std::filesystem::exists(file)) {
+                    audio.playFile(file);
+                    return;
+                }
+                api.fetchText(*url, [this, file](int status, const std::string& body) {
+                    if (status == 200 && !body.empty() && writeFile(file, body)) audio.playFile(file);
+                });
+                return;
+            }
+        }
+    }
+    audio.play(name);
+}
+
 void App::connectToServer(const ServerEntry& entry, bool persist) {
   serverChosen = true;
   if (userCountWatch) { api.unwatch(userCountWatch); userCountWatch = 0; }
@@ -568,6 +591,188 @@ void App::fetchModBundle() {
     if (status != 200 || body.size() > 32u * 1024 * 1024) return;
     data.setModBundle(body);
     fprintf(stderr, "mods: streamed %zu mod styles from server bundle\n", data.modStyles().size());
+    if (!modRuntime) {
+        modRuntime = std::make_unique<ModRuntime>();
+        ModRuntimeHost host;
+        host.isModOn = [this](const std::string& id) { return data.isModOn(id); };
+        host.modSettingsJson = [this](const std::string& id) { return data.modSettings(id).dump(); };
+        host.modText = [this](const std::string& id, const std::string& key) -> std::optional<std::string> {
+            std::string t = data.modText(id, key);
+            if (t.empty()) return std::nullopt;
+            return t;
+        };
+        host.callAction = [this](const std::string& id, const std::string& name, const std::string& dataJson, int ticket) {
+            ojson payload = ojson::object();
+            payload["mode"] = roomMode;
+            payload["roomId"] = roomId;
+            try {
+                payload["data"] = ojson::parse(dataJson);
+            } catch (...) {
+                payload["data"] = nullptr;
+            }
+            api.callFunction(id + ":" + name, payload, [this, ticket](bool ok, const ojson& res, const std::string&) {
+                if (modRuntime) modRuntime->resolveTicket(ticket, ok ? res.dump() : "{}");
+            });
+        };
+        host.callQuery = [this](const std::string& id, const std::string& name, const std::string& dataJson, int ticket) {
+            ojson payload = ojson::object();
+            try {
+                payload["data"] = ojson::parse(dataJson);
+            } catch (...) {
+                payload["data"] = nullptr;
+            }
+            api.callFunction(id + ":" + name, payload, [this, ticket](bool ok, const ojson& res, const std::string&) {
+                if (modRuntime) modRuntime->resolveTicket(ticket, ok ? res.dump() : "{}");
+            });
+        };
+        host.playerData = [this](const std::string& id, int ticket) {
+            std::string path = "playerData/" + id + "/" + api.identity().uid;
+            api.getDoc(path, [this, ticket](bool ok, const ojson& doc, const std::string&) {
+                if (modRuntime) modRuntime->resolveTicket(ticket, ok && doc.is_object() ? doc.dump() : "{}");
+            });
+        };
+        host.playSound = [this](const std::string& name) { playModSound(name); };
+        host.stateJson = [this]() {
+            const Rules& r = data.rules();
+            ojson rules = ojson::object();
+            rules["startingHp"] = r.startingHp;
+            rules["startingMp"] = r.startingMp;
+            rules["startingCp"] = r.startingCp;
+            rules["maxHp"] = r.maxHp;
+            rules["maxMp"] = r.maxMp;
+            rules["maxCp"] = r.maxCp;
+            rules["initialItems"] = r.initialItems;
+            rules["maxItems"] = r.maxItems;
+            rules["minPlayers"] = r.minPlayers;
+            rules["maxPlayers"] = r.maxPlayers;
+            rules["maxTeams"] = r.maxTeams;
+            rules["turnSeconds"] = r.turnSeconds;
+            rules["animationPercent"] = r.animationPercent;
+            rules["maxChatLength"] = r.maxChatLength;
+            rules["confusionTurns"] = r.confusionTurns;
+            rules["guardianLeavePercent"] = r.guardianLeavePercent;
+            rules["guardianActionPercent"] = r.guardianActionPercent;
+            rules["diseaseWorsenPercent"] = r.diseaseWorsenPercent;
+            rules["devilPercent"] = r.devilPercent;
+            rules["tearHealPercent"] = r.tearHealPercent;
+            rules["broomItems"] = r.broomItems;
+            rules["soapMiracles"] = r.soapMiracles;
+            rules["tricksterItems"] = r.tricksterItems;
+            rules["mpAttackMultiplier"] = r.mpAttackMultiplier;
+            rules["doubleAttackStrikes"] = r.doubleAttackStrikes;
+            rules["counterMultiplier"] = r.counterMultiplier;
+            rules["dyingAttack"] = r.dyingAttack;
+            rules["dyingHitRate"] = r.dyingHitRate;
+            rules["tiebreakValues"] = r.tiebreakValues;
+            ojson diseases = ojson::array();
+            for (auto& d : r.diseases) {
+                ojson e = ojson::object();
+                e["id"] = d.id;
+                e["damage"] = d.damage;
+                diseases.push_back(e);
+            }
+            rules["diseases"] = diseases;
+            ojson j = ojson::object();
+            j["rules"] = rules;
+            j["language"] = data.language();
+            return j.dump();
+        };
+        host.roomJson = [this]() {
+            ojson j = ojson::object();
+            j["id"] = roomId;
+            j["page"] = bibleOpen ? "bible"
+                                  : screen == Screen::Menu   ? "menu"
+                                  : screen == Screen::Settings ? "settings"
+                                  : screen == Screen::Home   ? "home"
+                                  : screen == Screen::Battle ? "battle"
+                                                               : "room";
+            j["userName"] = config.userName;
+            ojson users = ojson::array();
+            for (auto& u : roomState.users) {
+                ojson e = ojson::object();
+                e["userId"] = u.id;
+                e["displayName"] = u.name;
+                e["name"] = u.name;
+                e["away"] = u.away;
+                users.push_back(e);
+            }
+            ojson usersWrap = ojson::object();
+            usersWrap["value"] = users;
+            j["users"] = usersWrap;
+            ojson chat = ojson::array();
+            for (auto& c : chatLog) {
+                ojson e = ojson::object();
+                e["sender"] = c.sender;
+                e["text"] = c.text;
+                e["team"] = c.team;
+                chat.push_back(e);
+            }
+            ojson chatWrap = ojson::object();
+            chatWrap["value"] = chat;
+            j["chat"] = chatWrap;
+            ojson battleValue = ojson::object();
+            battleValue["command"] = ojson::object();
+            battleValue["command"]["value"] = nullptr;
+            battleValue["self"] = nullptr;
+            ojson shown = ojson::object();
+            shown["value"] = nullptr;
+            battleValue["shown"] = shown;
+            ojson fighters = ojson::object();
+            fighters["all"] = ojson::array();
+            fighters["alive"] = ojson::array();
+            battleValue["fighters"] = fighters;
+            ojson battleWrap = ojson::object();
+            battleWrap["value"] = battleValue;
+            j["battle"] = battleWrap;
+            return j.dump();
+        };
+        host.modeJson = [this]() {
+            ojson j = ojson::object();
+            std::string key = roomMode.empty() ? data.currentMode() : roomMode;
+            j["key"] = key;
+            const ModeInfo* m = data.mode(key);
+            j["index"] = m ? m->index : 0;
+            return j.dump();
+        };
+        host.openScreen = [this](const std::string& id, const std::string& screen, const std::string& propsJson) {
+            pendingModScreenId = id;
+            pendingModScreen = screen;
+            pendingModScreenProps = propsJson;
+            fprintf(stderr, "mods: [%s] open(%s) requested (screen wiring pending)\n", id.c_str(), screen.c_str());
+        };
+        host.closeDialog = [this]() { closeDialog(); };
+        host.createRoom = [this](const std::string& modeKey, const std::string& password) {
+            if (password.empty()) {
+                chooseModeCard(modeKey);
+                return;
+            }
+            ojson payload = ojson::object();
+            payload["mode"] = modeKey;
+            payload["userName"] = config.userName;
+            payload["password"] = password;
+            api.callFunction("create-room", payload, [this, modeKey](bool ok, const ojson& res, const std::string& err) {
+                if (!ok) {
+                    showToast(data.nativeText("app.createRoomFailed") + err, 4.0);
+                    return;
+                }
+                std::string rid =
+                    res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
+                if (!rid.empty()) enterRoom(modeKey, rid);
+            });
+        };
+        host.openMode = [this](const std::string& modeKey, const std::string& roomId_) {
+            if (!modeKey.empty() && !roomId_.empty()) enterRoom(modeKey, roomId_);
+        };
+        if (!modRuntime->init(host)) {
+            fprintf(stderr, "mods: client runtime unavailable, client mods will not run\n");
+            modRuntime.reset();
+            return;
+        }
+    }
+    std::vector<std::string> clientIds;
+    for (auto& style : data.modStyles())
+        if (style.hasClient) clientIds.push_back(style.id);
+    modRuntime->loadBundle(body, clientIds);
   });
 }
 
@@ -758,6 +963,7 @@ void App::chooseModeCard(const std::string& modeKey) {
 }
 
 void App::enterRoom(const std::string& mode, const std::string& id) {
+  trainingModsApplied = false;
   roomMode = mode;
   roomId = id;
   roomMember = false;
@@ -1153,6 +1359,20 @@ void App::onRoomSnapshot(const ojson& doc) {
   }
   roomMember = true;
   joiningRoom = false;
+
+  if (!trainingModsApplied) {
+    trainingModsApplied = true;
+    const ModeInfo* mi = data.mode(roomMode);
+    if (mi && mi->base == "training" && config.hasTrainingMods && config.trainingMods.is_object()) {
+      // Reapply the remembered training mods choice once per room, like
+      // the web client's rememberMods for Training.
+      ojson payload = ojson::object();
+      payload["mods"] = config.trainingMods.value("mods", ojson::array());
+      payload["settings"] = config.trainingMods.value("settings", ojson::object());
+      if (payload["mods"] != ojson(data.setup().mods) || payload["settings"] != data.setup().settings)
+        sendRoomAction("set-mods", payload, true);
+    }
+  }
 
   if (roomState.game) {
     const GameState& g = *roomState.game;
@@ -1891,6 +2111,7 @@ void App::draw() {
 }
 
 int App::run() {
+  if (!opts.replayPath.empty()) playReplayFile(opts.replayPath);
   bool shotRequested = false;
   int targetFrames = opts.frames > 0 ? opts.frames : (!opts.screenshot.empty() ? 3 : 0);
   while (running) {

@@ -26,9 +26,24 @@ void drawTraining(App& app) {
   if (app.clicked(countBtn)) { app.play("click"); app.openDialog(Dialog::TrainingCount); }
   y += 100 + 50;
 
-  // Room buttons row: the tiebreak button (200 x 70), centered.
-  if (!r.tiebreakValues.empty()) {
-    Rect tb{(1080 - 200) / 2.0f, y, 200, 70};
+  // Room buttons row: tiebreak (200 x 70) and Mods, like the web client.
+    bool showMods = false;
+    {
+        const ModeInfo* tm = app.data.mode("training");
+        std::string modeModId = tm ? tm->modId : "";
+        for (auto& m : app.data.mods()) {
+            if (!m.isListed) continue;
+            if (m.chosenBy == "room" || (m.chosenBy == "mode" && m.id == modeModId && !m.settings.empty())) {
+                showMods = true;
+                break;
+            }
+        }
+    }
+    bool hasTiebreak = !r.tiebreakValues.empty();
+    float rowY = y;
+    float tbX = (1080 - 200) / 2.0f - (showMods && hasTiebreak ? 105.0f : 0.0f);
+  if (hasTiebreak) {
+    Rect tb{tbX, rowY, 200, 70};
     p.rect(tb.x, tb.y, tb.w, tb.h, theme::brand, 10);
     p.rect(tb.x + 2, tb.y + 2, tb.w - 4, tb.h - 4, Color(0, 0, 0, 0), 8, 1, theme::mint);
     p.text(app.data.text("private", "tiebreak"), tb.x + 10, tb.y + 6, 24, true, theme::mint, 30, Align::Center, 180, true);
@@ -46,10 +61,24 @@ void drawTraining(App& app) {
     }
     drawPressOverlay(app, tb, 10);
     if (app.clicked(tb)) { app.tiebreakForLobby = false; app.openDialog(Dialog::Tiebreak); }
-    y += 70 + 50;
-  } else {
-    y += 50;
   }
+    if (showMods) {
+        float mbx = hasTiebreak ? tbX + 210 : (1080 - 200) / 2.0f;
+        Rect mb{mbx, rowY, 200, 70};
+        p.rect(mb.x, mb.y, mb.w, mb.h, theme::brand, 10);
+        p.rect(mb.x + 2, mb.y + 2, mb.w - 4, mb.h - 4, Color(0, 0, 0, 0), 8, 1, theme::mint);
+        std::string modsLabel = app.data.nativeText("lobby.mods") + " (" + std::to_string(app.data.setup().mods.size()) + ")";
+        p.text(modsLabel, mb.x, mb.y, 24, true, theme::mint, mb.h, Align::Center, mb.w, true);
+        drawPressOverlay(app, mb, 10);
+        if (app.clicked(mb)) {
+            app.play("click");
+            app.roomModsOn = app.data.setup().mods;
+            app.roomModsSettings = app.data.setup().settings.is_object() ? app.data.setup().settings : ojson::object();
+            app.pageScroll = 0;
+            app.openDialog(Dialog::RoomMods);
+        }
+    }
+    y = rowY + (hasTiebreak || showMods ? 70 : 0) + 50;
 
   // Main action: 480 x 90.
   Rect start{(1080 - 480) / 2.0f, y, 480, 90};

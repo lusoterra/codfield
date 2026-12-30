@@ -454,4 +454,59 @@ std::vector<std::pair<std::string, std::string>> collectRootCustomProperties(con
     return out;
 }
 
+std::string extractClientSegment(const std::string& js, const std::string& modId) {
+    // Module comments are exactly two-space indented `// <path>` lines.
+    auto isModuleCommentAt = [&](size_t lineStart, std::string* pathOut) {
+        if (lineStart + 4 > js.size() || js.compare(lineStart, 4, "  //") != 0) return false;
+        size_t eol = js.find('\n', lineStart);
+        std::string line = trimStr(js.substr(lineStart + 4, eol == std::string::npos ? std::string::npos : eol - lineStart - 4));
+        if (line.find(' ') != std::string::npos) return false; // paths have no spaces
+        if (line.find('/') == std::string::npos || line.find('.') == std::string::npos) return false;
+        if (pathOut) *pathOut = line;
+        return true;
+    };
+    size_t start = std::string::npos;
+    for (const std::string& prefix : {std::string("// mods/"), std::string("// mods/_default/")}) {
+        std::string needle = prefix + modId + "/client.";
+        size_t at = js.find(needle);
+        if (at == std::string::npos) continue;
+        size_t lineStart = js.rfind('\n', at);
+        lineStart = lineStart == std::string::npos ? 0 : lineStart + 1;
+        if (start == std::string::npos || lineStart < start) start = lineStart;
+    }
+    if (start == std::string::npos) return "";
+    size_t end = js.size();
+    size_t pos = js.find('\n', start);
+    while (pos != std::string::npos && pos + 1 < js.size()) {
+        if (isModuleCommentAt(pos + 1, nullptr)) {
+            end = pos + 1;
+            break;
+        }
+        pos = js.find('\n', pos + 1);
+    }
+    return js.substr(start, end - start);
+}
+
+std::string clientExportVar(const std::string& segment) {
+    std::string found;
+    size_t pos = 0;
+    while (true) {
+        size_t at = segment.find("var client_default", pos);
+        if (at == std::string::npos) break;
+        size_t i = at + 4;
+        size_t nameStart = i;
+        while (i < segment.size() && (std::isalnum((unsigned char)segment[i]) || segment[i] == '_' || segment[i] == '$')) i++;
+        std::string name = segment.substr(nameStart, i - nameStart);
+        size_t j = skipWs(segment, i);
+        if (j < segment.size() && segment[j] == '=') {
+            j = skipWs(segment, j + 1);
+            // Skip a PURE annotation if present.
+            if (segment.compare(j, 13, "/* @__PURE__ */") == 0) j = skipWs(segment, j + 13);
+            if (j < segment.size() && segment[j] == '{') found = name;
+        }
+        pos = at + 4;
+    }
+    return found;
+}
+
 } // namespace gf

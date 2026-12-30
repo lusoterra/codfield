@@ -538,6 +538,15 @@ void App::drawDialogRoomMods() {
     payload["mods"] = roomModsOn;
     payload["settings"] = roomModsSettings;
     sendRoomAction("set-mods", payload, true);
+    if (const ModeInfo* mi = data.mode(roomMode); mi && mi->base == "training") {
+        // Training remembers the owner's mods choice for the next room,
+        // like the web client's rememberMods.
+        config.trainingMods = ojson::object();
+        config.trainingMods["mods"] = roomModsOn;
+        config.trainingMods["settings"] = roomModsSettings;
+        config.hasTrainingMods = true;
+        saveConfig();
+    }
     closeDialog();
     return;
   }

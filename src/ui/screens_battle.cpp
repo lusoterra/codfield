@@ -2,6 +2,7 @@
 #include "game/engine.h"
 #include "ui/bubble.h"
 #include "ui/icons.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 #include <algorithm>
@@ -465,10 +466,16 @@ static void drawEffects(App& app, Battle& b) {
       p.rect(x, y + off, 280, 150, bg, 25, border, borderCol);
       p.text(app.data.text("effects", e.word), x + 10, y + off, 80, true, fg, 150, Align::Center, 260, true);
     } else if (kind == "modevent") {
-      // A streamed mod event shown generically (see Battle::dispatchPlayEvent).
+      // A streamed mod event: its executed picture vnode when a client
+      // handler produced one, else the generic payload text.
       float x = 20, y = BY + 130, w = 2 * HALF - 40;
-      p.rect(x, y, w, 130, theme::brand, 25);
-      p.text(e.word, x + 16, y + 12, 44, true, theme::mint, 60, Align::Center, w - 32, true, true);
+      if (e.modNode) {
+        p.rect(x, y, w, 210, theme::brand, 25);
+        drawModVNode(app, *e.modNode, x + 20, y + 24, w - 40, 34);
+      } else {
+        p.rect(x, y, w, 130, theme::brand, 25);
+        p.text(e.word, x + 16, y + 12, 44, true, theme::mint, 60, Align::Center, w - 32, true, true);
+      }
     } else if (kind == "damage") {
       int side = e.side;
       float x = 30 + side * HALF, y = BY + 130;

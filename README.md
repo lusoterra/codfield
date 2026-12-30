@@ -35,10 +35,19 @@ server in the Server menu.
   variables are applied generically (so theme mods work without a native
   port), and mod images are fetched from the server on demand. Settings
   carries the per-player mod switches with their settings, plus the
-  menu-modes toggles. Mods' `client.tsx` code itself is not executed: the
-  known interface mods (dark mode, Open Melee rooms, replays, ...) are
-  reimplemented natively, and unknown mod battle events are shown
-  generically from their payload.
+  menu-modes toggles, and Training has its Mods button with the choice
+  remembered like the web client.
+- **Client mods run natively:** the compiled `client.tsx` segments of that
+  same bundle are extracted and executed in an embedded SpiderMonkey
+  against a native implementation of the web `mods/api` surface
+  (`modTools` with actions/queries/playerData over the same server
+  functions, signals/hooks, the jsx runtime, host components). Their
+  Bible pages render through the UI, battle event handlers wrap the
+  originals with their pictures, and sound overrides are honored.
+  Screen/view/button wiring is in progress; a mod whose segment fails
+  to load is skipped without breaking the game. The known interface
+  mods (dark mode, Open Melee rooms, replays, ...) also have polished
+  native reimplementations.
 - **Screens:** Home, mode menu, Training room (trainee count and Apocalypse
   pickers), Settings (language, interface mods, volume, servers), the
   Bible/reference overlay, and the server dialog.
@@ -48,7 +57,8 @@ server in the Server menu.
   official and custom servers.
 - **Replays:** finished battles can be saved to replay files, browsed,
   played back and deleted from the Replays page; external replay files
-  can be opened too.
+  can be opened too, including the web client's export format
+  (`--replay FILE` opens one directly).
 - **Battles:** event playback with the original timing and sounds, card
   selection and combinations, targeting, commands, miracles, exchange
   controls, offer prompts, curse/disease/guardian/stat/damage effects, victory

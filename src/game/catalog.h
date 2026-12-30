@@ -24,6 +24,7 @@ class GameData {
   // bundle (the streamed interface payloads of its mods).
   void setModBundle(const std::string& js);
   const std::vector<ModStyleSource>& modStyles() const { return modStyles_; }
+  const std::string& modBundleJs() const { return modBundleJs_; }
   const ModStyleSource* modStyle(const std::string& id) const;
   // Bump whenever the effective setup (mods on, settings, player choice)
   // changes, so the theme can be reapplied exactly when it must.
@@ -123,6 +124,7 @@ class GameData {
   // Mod content.
   std::vector<ModInfo> mods_;
   std::vector<ModStyleSource> modStyles_;
+  std::string modBundleJs_; // raw /main.js the styles came from (for client segments)
   uint64_t themeVersion_ = 0;
   std::vector<ModeInfo> modes_;
   std::unordered_map<std::string, RoomSetup> setups_;

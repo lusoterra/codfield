@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "ui/bubble.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 #include <algorithm>
@@ -27,6 +28,14 @@ static std::string highlightElements(const App& app, std::string markup) {
 }
 
 static std::string pageLabel(const App& app, const std::string& key) {
+  if (key.rfind("mod:", 0) == 0) {
+    size_t c2 = key.find(':', 4);
+    if (c2 != std::string::npos) {
+      std::string name = key.substr(c2 + 1);
+      std::string label = app.data.modText(key.substr(4, c2 - 4), name);
+      return label.empty() ? name : label;
+    }
+  }
   std::string label = app.data.text("reference", key);
   return label.empty() ? key : label;
 }
@@ -56,6 +65,12 @@ static std::vector<std::string> biblePages(App& app) {
     bool has = false;
     for (auto& item : app.data.cards()) if (item.shownCategory() == cat.key && itemAvailable(app, item)) { has = true; break; }
     if (has) pages.push_back(cat.key);
+  }
+  if (app.modRuntime) {
+    for (auto& m : app.data.mods()) {
+      if (!contentOn(app, m.id)) continue;
+      for (auto& name : app.modRuntime->biblePages(m.id)) pages.push_back("mod:" + m.id + ":" + name);
+    }
   }
   return pages;
 }
@@ -327,8 +342,26 @@ void drawBible(App& app) {
   float wheel = app.wheelDelta;
   app.wheelDelta = 0;
 
-  // Index on the left.
-  float ix = 20, iy = 45;
+  // Index on the left (scrolls with the wheel over the index column, so
+  // pages appended by mods at the end stay reachable).
+  {
+    float total = 0;
+    bool prevL = false;
+    for (size_t i = 0; i < pages.size(); i++) {
+      bool large = i < 2;
+      float h = large ? 70 : 50;
+      bool section = pages[i] == "trade" || pages[i] == "devils" || pages[i] == "guardians" || pages[i] == "phenomena";
+      if (section) total += prevL ? 15 : 10;
+      total += h + 5;
+      prevL = large;
+    }
+    if (app.mx < 260) {
+      app.bibleIndexScroll = std::clamp(app.bibleIndexScroll - wheel * 60.0f, 0.0f, std::max(0.0f, total - 630.0f));
+      wheel = 0;
+    }
+    app.bibleIndexScroll = std::clamp(app.bibleIndexScroll, 0.0f, std::max(0.0f, total - 630.0f));
+  }
+  float ix = 20, iy = 45 - app.bibleIndexScroll;
   const float iw = 220;
   bool prevLarge = false;
   for (size_t i = 0; i < pages.size(); i++) {
@@ -346,7 +379,7 @@ void drawBible(App& app) {
     p.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, Color(0, 0, 0, 0), 3, 1, theme::lavender);
     p.text(pageLabel(app, key), r.x + 10, r.y, large ? 40 : 30, false, idxText, h, Align::Center, r.w - 20, true);
     drawPressOverlay(app, r, 5);
-    if (app.clicked(r) && !current) {
+    if (app.clicked(r) && !current && r.y + r.h > 30 && r.y < 690) {
       app.play("reference");
       app.biblePage = (int)i;
       app.bibleScroll = 0;
@@ -361,7 +394,14 @@ void drawBible(App& app) {
   float cx = 260, cy = 45, cw = 800, ch = 630;
   p.pushClip(cx, cy, cw, ch);
   const std::string& page = pages[app.biblePage];
-  if (page == "elements") drawElementsPage(app, cx, cy, app.bibleScroll, wheel);
+  if (page.rfind("mod:", 0) == 0) {
+    size_t c2 = page.find(':', 4);
+    std::string modId = page.substr(4, c2 - 4), name = page.substr(c2 + 1);
+    if (app.modRuntime) {
+      ModVNode node = app.modRuntime->renderBible(modId, name);
+      if (!node.type.empty()) drawModVNode(app, node, cx + 16, cy + 12 - app.bibleScroll, cw - 32, 24);
+    }
+  } else if (page == "elements") drawElementsPage(app, cx, cy, app.bibleScroll, wheel);
   else if (page == "curses") drawCursesPage(app, cx, cy, app.bibleScroll, wheel);
   else drawCatalogPage(app, page, cx, cy, app.bibleScroll, wheel);
   p.popClip();

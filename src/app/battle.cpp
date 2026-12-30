@@ -63,7 +63,7 @@ int Battle::paced(int ms) const {
   return (int)std::min(60000.0, (double)std::lround(v));
 }
 
-void Battle::playSfx(const std::string& name) { app.audio.play(name); }
+void Battle::playSfx(const std::string& name) { app.playModSound(name); }
 
 const ItemDef& Battle::model(int id) const { return app.data.card(id); }
 
@@ -1245,6 +1245,23 @@ Task Battle::playEvent(const BattleEvent& ev) {
 
 Task Battle::dispatchPlayEvent(const BattleEvent& ev) {
   const std::string& a = ev.action;
+  if (app.modRuntime && app.modRuntime->hasEvent(a)) {
+    // Streamed mod handlers wrap the original event (web registry
+    // semantics): show their picture first, and only continue to the
+    // original playback below when the handler called next().
+    auto res = app.modRuntime->callEvent(a, ev.data.dump(), board.affectedSide());
+    if (res) {
+      if (res->hasPicture) {
+        EffectState e;
+        e.kind = "modevent";
+        e.modNode = std::make_shared<ModVNode>(res->picture);
+        int dur = std::clamp(res->durationMs, 250, 4000);
+        addEffect(e, dur);
+        co_await wait(dur);
+      }
+      if (!res->nextCalled) co_return;
+    }
+  }
   if (a == "startGame") co_await evStartGame(ev);
   else if (a == "gift") co_await evGift(ev);
   else if (a == "advanceGF") co_await evNextTurn(ev);

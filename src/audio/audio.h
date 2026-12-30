@@ -16,6 +16,8 @@ class Audio {
   void shutdown();
   void setVolume(int volume, bool muted);
   void play(const std::string& name);
+  // Plays an audio file by full path (streamed mod sound overrides).
+  void playFile(const std::string& path);
   bool enabled() const { return enabled_; }
 
  private:

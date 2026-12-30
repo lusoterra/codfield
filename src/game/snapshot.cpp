@@ -180,4 +180,42 @@ RoomState decodeRoomState(const ojson& j) {
   return r;
 }
 
+bool parseReplayFrames(const ojson& doc, ReplayFrames& out) {
+    out = ReplayFrames{};
+    if (!doc.is_object()) return false;
+    const ojson* frames = nullptr;
+    bool web = false;
+    if (doc.contains("snapshots") && doc["snapshots"].is_array()) {
+        frames = &doc["snapshots"];
+    } else if (doc.contains("updates") && doc["updates"].is_array()) {
+        frames = &doc["updates"];
+        web = true;
+    } else {
+        return false;
+    }
+    if (frames->empty()) return false;
+    for (auto& f : *frames) {
+        if (!f.is_object()) return false;
+        out.frames.push_back(f);
+    }
+    std::string mode = s(doc, "mode");
+    out.mode = mode.empty() ? std::string("training") : mode;
+    out.webFormat = web;
+    return true;
+}
+
+std::string pickReplaySelfUid(const ojson& firstFrame, const std::string& preferredUid) {
+    if (firstFrame.is_object() && firstFrame.contains("players") && firstFrame["players"].is_array()) {
+        std::string firstWithUid;
+        for (auto& p : firstFrame["players"]) {
+            std::optional<std::string> uid = os(p, "userId");
+            if (!uid || uid->empty()) continue;
+            if (*uid == preferredUid) return *uid;
+            if (firstWithUid.empty()) firstWithUid = *uid;
+        }
+        if (!firstWithUid.empty()) return firstWithUid;
+    }
+    return preferredUid;
+}
+
 } // namespace gf

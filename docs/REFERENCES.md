@@ -85,8 +85,12 @@ default on the official server until that lands.
   server's `/mods.json` and room `setup`, refreshed live on ETag change.
   Each mod's `style.css` is streamed in the server's `/main.js` bundle and
   its `:root` variables applied to the native palette; mod images are
-  fetched from the server. Client-code mods (`client.tsx`) are not executed
-  by this native client; the known ones are reimplemented natively instead.
+  fetched from the server. Client-code mods (`client.tsx`) are extracted
+  from that bundle and executed in an embedded SpiderMonkey against a
+  native implementation of the web `mods/api` surface (Bible pages, battle
+  event handlers and sound overrides work this way; screen/view/button
+  wiring is in progress). The known interface mods also have native
+  reimplementations.
 
 ## Libraries and tools
 

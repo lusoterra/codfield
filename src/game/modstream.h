@@ -37,4 +37,14 @@ using ModAttrLookup = std::function<std::optional<std::string>(const std::string
 std::vector<std::pair<std::string, std::string>> collectRootCustomProperties(const std::string& css,
                                                                                                                                                           const ModAttrLookup& attrs);
 
+// The compiled chunk of one mod's client.tsx inside the server bundle:
+// esbuild delimits modules with `// mods/<id>/client.tsx` comments (default
+// mods live under mods/_default/). Returns the segment for the client file,
+// or an empty string when the mod has no client code in this bundle.
+std::string extractClientSegment(const std::string& js, const std::string& modId);
+
+// The variable holding the mod's exported client object in its segment
+// (`var client_defaultN = {...}`), or empty when not found.
+std::string clientExportVar(const std::string& segment);
+
 } // namespace gf

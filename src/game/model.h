@@ -223,4 +223,17 @@ BattleEvent decodeBattleEvent(const ojson& j);
 GameState decodeGameState(const ojson& j);
 RoomState decodeRoomState(const ojson& j);
 
+// Replay files come in two shapes holding the same GameState documents:
+// ours ({format:"godfield-replay", snapshots:[...], setup, mods}) and the
+// web client's ({format:1, id, mode, updates:[...]}).
+struct ReplayFrames {
+    std::vector<ojson> frames;
+    std::string mode = "training";
+    bool webFormat = false;
+};
+bool parseReplayFrames(const ojson& doc, ReplayFrames& out);
+// Which player a replay treats as "self": the preferred uid when it names a
+// player in `firstFrame`, else the first player carrying a userId.
+std::string pickReplaySelfUid(const ojson& firstFrame, const std::string& preferredUid);
+
 } // namespace gf

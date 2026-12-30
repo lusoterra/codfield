@@ -544,6 +544,7 @@ void GameData::buildTexts() {
 
 void GameData::setModBundle(const std::string& js) {
   modStyles_ = parseModBundle(js);
+  modBundleJs_ = js;
   themeVersion_++;
 }
 
