@@ -98,6 +98,8 @@ public:
     bool hasWrap(const std::string& viewName) const;
     bool hasScreen(const std::string& id, const std::string& name) const;
     void fireTimer(int timerId);
+    // Clears the JS-side dialog signal after a native dialog close.
+    void syncDialogClosed();
     void deliverSubscription(int subId, const std::string& json);
 
     // Runs a battle event handler for `action` (last loaded on-mod wins,

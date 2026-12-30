@@ -482,7 +482,10 @@ void App::openDialog(Dialog d) {
   dialogJustOpened = true;
 }
 void App::closeDialog() {
-  if (dialog == Dialog::ModContent && getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods: closeDialog (mod content)\n");
+  if (dialog == Dialog::ModContent) {
+    if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods: closeDialog (mod content)\n");
+    if (modRuntime) modRuntime->syncDialogClosed();
+  }
   dialog = Dialog::None;
   activeFieldId.clear();
   activeBuffer = nullptr;
@@ -1026,6 +1029,7 @@ void App::fetchModBundle() {
             });
         };
         host.openMode = [this](const std::string& modeKey, const std::string& roomId_) {
+            if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods: openMode(%s, %s)\n", modeKey.c_str(), roomId_.c_str());
             if (!modeKey.empty() && !roomId_.empty()) enterRoom(modeKey, roomId_);
         };
         if (!modRuntime->init(host)) {

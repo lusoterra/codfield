@@ -45,12 +45,33 @@ function __signal(init) {
     s.peek = () => v;
     return s;
 }
-function __computed(fn) { return { get value() { return fn(); } }; }
+function __computed(fn) {
+    return {
+        get value() { return fn(); },
+        peek() { const prev = __activeEffect; __activeEffect = null; try { return fn(); } finally { __activeEffect = prev; } },
+    };
+}
+// Native JSON wraps signal-shaped fields as plain {value: ...} objects;
+// streamed clients also call .peek() on them (web signals have both).
+function __addPeeks(o, depth) {
+    if (!o || typeof o !== "object" || depth > 8) return;
+    if (Array.isArray(o)) { for (const v of o) __addPeeks(v, depth + 1); return; }
+    if (Object.prototype.hasOwnProperty.call(o, "value") && typeof o.peek !== "function") {
+        const w = o;
+        try { w.peek = () => w.value; } catch (e) {}
+    }
+    for (const k of Object.keys(o)) { if (k !== "peek") __addPeeks(o[k], depth + 1); }
+}
+const __errCounts = {};
+function __logErr(where, e) {
+    const n = (__errCounts[where] = (__errCounts[where] || 0) + 1);
+    if (n <= 25) { try { __nativeLog("[" + where + "] " + ((e && e.message) || e)); } catch (e2) {} }
+}
 function __runEffect(eff) {
     const prev = __activeEffect;
     eff.deps.clear();
     __activeEffect = eff;
-    try { eff.fn(); } catch (e) {} finally { __activeEffect = prev; }
+    try { eff.fn(); } catch (e) { __logErr("effect", e); } finally { __activeEffect = prev; }
 }
 function __effect(fn) {
     const eff = { fn: fn, deps: new Set(), dispose() { __effects.delete(eff); __effectQueue.delete(eff); } };
@@ -144,10 +165,10 @@ var console = {
 };
 var window = globalThis;
 var document = {
-    head: { appendChild() {} },
-    body: { appendChild() {} },
-    documentElement: { setAttribute() {}, removeAttribute() {}, style: {} },
-    createElement() { return { style: {}, setAttribute() {}, appendChild() {}, remove() {}, addEventListener() {} }; },
+    head: { appendChild(c) { return c; } },
+    body: { appendChild(c) { return c; } },
+    documentElement: { setAttribute() {}, removeAttribute() {}, toggleAttribute() {}, style: {}, dataset: {} },
+    createElement() { return { style: {}, dataset: {}, textContent: "", setAttribute() {}, getAttribute() { return null; }, toggleAttribute() {}, appendChild(c) { return c; }, remove() {}, addEventListener() {} }; },
     getElementById() { return null; },
     querySelector() { return null; },
     querySelectorAll() { return []; },
@@ -174,7 +195,7 @@ function __invokeAction(id) {
     const fn = __actions.get(id);
     if (!fn) return false;
     try { const r = fn({ preventDefault() {}, stopPropagation() {}, currentTarget: {}, target: {} }); if (r && typeof r.then === "function") r.catch(() => {}); return true; }
-    catch (e) { return false; }
+    catch (e) { __logErr("action", e); return false; }
 }
 const __tickets = new Map();
 let __nextTicket = 1;
@@ -243,6 +264,9 @@ state.translations = new Proxy({}, {
 const room = __signal(null);
 const mode = __signal({ key: "training", index: 0 });
 const page = __signal({ name: "menu" });
+const dialog = __signal(null);
+const bibleOpen = __signal(false);
+function __syncDialogClosed() { dialog.value = null; }
 const userName = __signal("");
 const originalModes = { canHide: () => false };
 function __mergeState() {
@@ -260,6 +284,7 @@ function __refreshNativeSignals() {
         if (text !== __lastRoomJson) {
             __lastRoomJson = text;
             const r = JSON.parse(text);
+            __addPeeks(r, 0);
             room.value = r;
             if (r && r.page) page.value = { name: r.page };
             if (r && r.userName !== undefined) userName.value = r.userName;
@@ -287,7 +312,7 @@ function paced(t) {
     return Math.round(t * p / 100);
 }
 function playSound(name) { __nativePlaySound(String(name)); }
-function closeDialog() { __nativeCloseDialog(); }
+function closeDialog() { dialog.value = null; __nativeCloseDialog(); }
 function __modeKeyOf(m) { return m && typeof m === "object" ? String(m.key || "") : String(m || ""); }
 function getFirebaseUserId() { return __nativeUserId(); }
 function createRoom(modeKey, password) {
@@ -302,9 +327,11 @@ function openDialog(arg) {
     const id = __nextDialog++;
     let label = "";
     let content = null;
+    let keepUnderBible = false;
     if (typeof arg === "string") label = arg;
-    else if (arg && typeof arg === "object") { label = arg.label || ""; content = arg.content || null; }
+    else if (arg && typeof arg === "object") { label = arg.label || ""; content = arg.content || null; keepUnderBible = !!arg.keepUnderBible; }
     __dialogs.set(id, { label: label, content: content });
+    dialog.value = { label: label, content: content, keepUnderBible: keepUnderBible };
     __nativeOpenDialog(id, label);
 }
 const sounds = {
@@ -408,6 +435,7 @@ function __renderComponent(fn, propsJson) {
     __beginRender();
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
+    __addPeeks(props, 0);
     return JSON.stringify(__expand({ __vnode: true, type: fn, props: props }));
 }
 function __renderBible(id, name) {
@@ -485,7 +513,7 @@ function __fireTimer(id) {
     if (!t) return;
     if (t.interval > 0) __nativeScheduleTimer(id, t.ms);
     else __timers.delete(id);
-    try { t.fn(); } catch (e) {}
+    try { t.fn(); } catch (e) { __logErr("timer", e); }
 }
 const __catalogCache = { version: -1, items: [] };
 var allCategories = [];
@@ -511,6 +539,7 @@ function __renderWrap(viewName, propsJson) {
     __beginRender();
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
+    __addPeeks(props, 0);
     let comp = (p) => ({ __vnode: true, type: { __nativeView: viewName }, props: p });
     let found = false;
     for (const id of Object.keys(__clientMods)) {
@@ -542,6 +571,7 @@ function __renderAdded(viewName, propsJson) {
     __beginRender();
     let props = {};
     try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
+    __addPeeks(props, 0);
     for (const id of Object.keys(__clientMods)) {
         const c = __clientMods[id];
         for (const change of (c.views || [])) {
@@ -1582,6 +1612,12 @@ void ModRuntime::fireTimer(int timerId) {
     std::string out;
     impl_->eval("__fireTimer(" + std::to_string(timerId) + ")", "modhost-timer.js", &out);
     impl_->renderCache.clear();
+}
+
+void ModRuntime::syncDialogClosed() {
+    if (!available()) return;
+    std::string out;
+    impl_->eval("__syncDialogClosed()", "modhost-dialog.js", &out);
 }
 
 std::optional<ModRuntime::EventResult> ModRuntime::callEvent(const std::string& action, const std::string& eventJson, int side) {
