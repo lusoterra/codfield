@@ -92,5 +92,3 @@ add_subdirectory(tests)
 
 install(TARGETS godfield RUNTIME DESTINATION bin)
 install(DIRECTORY assets/ DESTINATION share/godfield/assets)
-install(FILES packaging/godfield.desktop DESTINATION share/applications)
-install(FILES packaging/godfield.png DESTINATION share/icons/hicolor/512x512/apps)
