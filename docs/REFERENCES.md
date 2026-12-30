@@ -88,10 +88,11 @@ default on the official server until that lands.
   fetched from the server. Client-code mods (`client.tsx`) are extracted
   from that bundle and executed in an embedded SpiderMonkey against a
   native implementation of the web `mods/api` surface (screens, Bible
-  pages, battle event handlers, room/bar buttons, `after` view additions,
-  dialogs and sound overrides work this way; `wrap` replacements are not
-  wired yet). The known interface mods also have native reimplementations
-  as fallback when no bundle is available.
+  pages, battle event handlers, room/bar buttons, `after` additions and
+  `wrap` replacements at the Matching/FighterRow sites, dialogs and
+  sound overrides work this way; other view sites are pending). The known
+  interface mods also have native reimplementations as fallback when no
+  bundle is available.
 
 ## Libraries and tools
 

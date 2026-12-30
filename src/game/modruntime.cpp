@@ -428,6 +428,7 @@ function __clientInfo(id) {
         events: Object.keys(c.events || {}),
         sounds: c.sounds || {},
         hasViews: Array.isArray(c.views) && c.views.length > 0,
+        viewNames: (c.views || []).map((v) => v && v.view && v.view.__nativeView).filter(Boolean),
         roomButtons: Array.isArray(c.roomButtons) ? c.roomButtons.length : 0,
         barButtons: Array.isArray(c.barButtons) ? c.barButtons.length : 0,
     };
@@ -505,6 +506,37 @@ function itemGroups(category, _layout) {
 }
 function cardKey(card) { return card && card.key ? card.key : String(card && card.id !== undefined ? card.id : ""); }
 function itemImage(card) { return card && card.imagePath ? card.imagePath : ""; }
+function __renderWrap(viewName, propsJson) {
+    __beginRender();
+    let props = {};
+    try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
+    let comp = (p) => ({ __vnode: true, type: { __nativeView: viewName }, props: p });
+    let found = false;
+    for (const id of Object.keys(__clientMods)) {
+        const c = __clientMods[id];
+        for (const change of (c.views || [])) {
+            if (!change || change.kind !== "wrap" || !change.view || change.view.__nativeView !== viewName) continue;
+            found = true;
+            comp = change.change(comp);
+        }
+    }
+    if (!found) return "null";
+    const prev = __enter(comp);
+    let out = null;
+    let failed = false;
+    try { out = comp(props); } catch (e) {
+        failed = true;
+        const key = "wrap:" + viewName;
+        if (!__failedLogged.has(key)) {
+            __failedLogged.add(key);
+            __nativeLog("[" + key + "] " + ((e && e.message) || e));
+        }
+    }
+    __exit(prev);
+    __runEffects();
+    if (failed) return "null";
+    return JSON.stringify(__expand(out));
+}
 function __renderAdded(viewName, propsJson) {
     __beginRender();
     let props = {};
@@ -1340,6 +1372,9 @@ void ModRuntime::loadBundle(const std::string& js, const std::vector<std::string
                 for (auto it = j["sounds"].begin(); it != j["sounds"].end(); ++it)
                     if (it.value().is_string()) info.sounds[it.key()] = it.value().get<std::string>();
             if (j.contains("hasViews") && j["hasViews"].is_boolean()) info.hasViews = j["hasViews"].get<bool>();
+            if (j.contains("viewNames") && j["viewNames"].is_array())
+                for (auto& v : j["viewNames"])
+                    if (v.is_string()) info.viewNames.push_back(v.get<std::string>());
             if (j.contains("roomButtons") && j["roomButtons"].is_number_integer()) info.roomButtons = (int)j["roomButtons"].get<long long>();
             if (j.contains("barButtons") && j["barButtons"].is_number_integer()) info.barButtons = (int)j["barButtons"].get<long long>();
         } catch (...) {
@@ -1484,6 +1519,33 @@ ModVNode ModRuntime::renderAdded(const std::string& viewName, const std::string&
     } catch (...) {
         return ModVNode{};
     }
+}
+
+ModVNode ModRuntime::renderWrap(const std::string& viewName, const std::string& propsJson) {
+    if (!available() || !hasWrap(viewName)) return ModVNode{};
+    std::string key = "wrap\n" + viewName + "\n" + propsJson;
+    auto cit = impl_->renderCache.find(key);
+    if (cit != impl_->renderCache.end()) return cit->second;
+    std::string json;
+    std::string call = "__renderWrap(" + jsStringLiteral(viewName) + ", " + jsStringLiteral(propsJson) + ")";
+    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") return ModVNode{};
+    if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods[view] wrap %s: %.300s\n", viewName.c_str(), json.c_str());
+    try {
+        ModVNode node = vnodeFromJson(ojson::parse(json));
+        impl_->renderCache[key] = node;
+        return node;
+    } catch (...) {
+        return ModVNode{};
+    }
+}
+
+bool ModRuntime::hasWrap(const std::string& viewName) const {
+    if (!impl_) return false;
+    for (auto& id : impl_->loadOrder) {
+        auto* inf = info(id);
+        if (inf && std::find(inf->viewNames.begin(), inf->viewNames.end(), viewName) != inf->viewNames.end()) return true;
+    }
+    return false;
 }
 
 bool ModRuntime::hasScreen(const std::string& id, const std::string& name) const {

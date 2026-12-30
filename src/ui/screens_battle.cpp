@@ -883,6 +883,7 @@ static void drawRoster(App& app, Battle& b) {
     FighterState& f = b.fighters[i];
     float rx = rosterX, ry = rosterY + gap + i * (rowH + gap);
     Color ground = theme::teamGround(f.team), line = theme::teamLine(f.team);
+    auto drawNativeRow = [&]() {
     if (!miraclesTable) {
       bool hidden = f.fog == "closed";
       if (!hidden) {
@@ -946,6 +947,25 @@ static void drawRoster(App& app, Battle& b) {
         p.image(app.images.asset(app.data.itemImagePath(it)), rx + nameW + lx, ry, 40 * unit, 40 * unit);
       }
     }
+    };
+    bool drawn = false;
+    if (!miraclesTable && app.modRuntime && app.modRuntime->hasWrap("FighterRow")) {
+      ojson props = ojson::object();
+      props["battle"] = app.liteBattleJson();
+      props["fighter"] = app.liteFighterJson(f);
+      ModVNode wrapped = app.modRuntime->renderWrap("FighterRow", props.dump());
+      if (!wrapped.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&drawNativeRow, rowH](float, float, float) {
+          drawNativeRow();
+          return rowH;
+        };
+        drawModVNode(app, wrapped, rx, ry, 340 * unit, 25 * unit);
+        app.nativeViewDrawer = prevDrawer;
+        drawn = true;
+      }
+    }
+    if (!drawn) drawNativeRow();
   }
   // Miracles button.
   float bx = rosterX + 90, by = rosterY + 360;

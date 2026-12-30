@@ -51,6 +51,7 @@ struct ModClientInfo {
     std::vector<std::string> biblePages;
     std::vector<std::string> screens;
     std::vector<std::string> events;
+    std::vector<std::string> viewNames; // native view names this mod changes
     std::map<std::string, std::string> sounds; // sound name -> server url
     bool hasViews = false;
     int roomButtons = 0;
@@ -91,6 +92,10 @@ public:
     // The added component of an after/before view change for `viewName`
     // (first loaded on-mod wins), rendered with the given props JSON.
     ModVNode renderAdded(const std::string& viewName, const std::string& propsJson);
+    // A wrap view change for `viewName` rendered with the native component
+    // as Original (drawn by the native site as a view:<name> placeholder).
+    ModVNode renderWrap(const std::string& viewName, const std::string& propsJson);
+    bool hasWrap(const std::string& viewName) const;
     bool hasScreen(const std::string& id, const std::string& name) const;
     void fireTimer(int timerId);
     void deliverSubscription(int subId, const std::string& json);

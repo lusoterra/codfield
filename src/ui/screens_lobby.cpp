@@ -329,7 +329,7 @@ void drawDuel(App& app) {
   }
 }
 
-void drawQueue(App& app) {
+static void drawQueueNative(App& app) {
   auto& p = app.p;
   drawBackdropImage(app, "/images/screens/menu.webp");
   const float BY = 30;
@@ -349,6 +349,31 @@ void drawQueue(App& app) {
     app.duelMode = mode;
     app.screen = Screen::Duel;
   }
+}
+
+void drawQueue(App& app) {
+  // Streamed mods may wrap the matching screen (e.g. storm's waiting
+  // page for storm-royale); the native queue draws as Original inside.
+  if (app.modRuntime && app.modRuntime->hasWrap("Matching")) {
+    ojson props = ojson::object();
+    ojson mode = ojson::object();
+    mode["key"] = app.duelMode;
+    const ModeInfo* mi = app.data.mode(app.duelMode);
+    mode["index"] = mi ? mi->index : 0;
+    props["mode"] = mode;
+    ModVNode node = app.modRuntime->renderWrap("Matching", props.dump());
+    if (!node.type.empty()) {
+      auto prev = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&app](float, float, float) {
+        drawQueueNative(app);
+        return 660.0f;
+      };
+      drawModVNode(app, node, 0, 30, 1080, 24);
+      app.nativeViewDrawer = prev;
+      return;
+    }
+  }
+  drawQueueNative(app);
 }
 
 void App::drawChatOverlays() {

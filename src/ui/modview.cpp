@@ -205,6 +205,12 @@ float drawModVNode(App& app, const ModVNode& node, float x, float y, float w, fl
         }
         return cy - y;
     }
+    if (type.rfind("view:", 0) == 0) {
+        // Placeholder for the native component inside a wrap replacement:
+        // the hook site installed a drawer that draws it for real.
+        if (app.nativeViewDrawer) return app.nativeViewDrawer(x, y, w);
+        return stackChildren(app, node, x, y, w, fontSize);
+    }
     // Containers and unknown components: stack the children. A node with
     // an action (e.g. a clickable row div) acts as one big button.
     float h = stackChildren(app, node, x, y, w, fontSize);

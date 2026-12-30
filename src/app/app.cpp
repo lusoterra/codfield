@@ -492,6 +492,82 @@ void App::toggleSettings() {
 
 // ---------------------------------------------------------------- network
 
+ojson App::liteFighterJson(const FighterState& f) {
+    ojson j = ojson::object();
+    j["id"] = f.id;
+    ojson dead = ojson::object();
+    dead["value"] = f.dead;
+    j["dead"] = dead;
+    ojson isBot = ojson::object();
+    isBot["value"] = f.isBot;
+    j["isBot"] = isBot;
+    j["userId"] = f.hasUserId ? ojson(f.userId) : ojson(nullptr);
+    j["shownName"] = f.shownName();
+    j["name"] = f.name;
+    ojson team = ojson::object();
+    team["key"] = f.team;
+    j["team"] = team;
+    ojson hp = ojson::object();
+    hp["value"] = f.hp;
+    j["hp"] = hp;
+    return j;
+}
+
+ojson App::liteBattleJson() {
+    ojson battleValue = ojson::object();
+    ojson inner = ojson::object();
+    std::string phase;
+    if (battle)
+        phase = battle->phase == BattlePhase::Attack    ? "attack"
+                : battle->phase == BattlePhase::Defense ? "defense"
+                : battle->phase == BattlePhase::Purchase
+                    ? "purchase"
+                    : "";
+    ojson phaseObj = ojson::object();
+    phaseObj["value"] = phase;
+    inner["phase"] = phaseObj;
+    ojson chosenArr = ojson::array();
+    if (battle) {
+        for (auto* m : battle->chosenModels()) {
+            ojson shown = ojson::object();
+            shown["key"] = m->key;
+            ojson entry = ojson::object();
+            entry["shown"] = shown;
+            chosenArr.push_back(entry);
+        }
+    }
+    ojson chosenWrap = ojson::object();
+    chosenWrap["value"] = chosenArr;
+    inner["chosen"] = chosenWrap;
+    ojson aimWrap = ojson::object();
+    aimWrap["value"] = battle && battle->aimFighter >= 0 ? ojson(battle->aimFighter) : ojson(nullptr);
+    inner["aim"] = aimWrap;
+    ojson command = ojson::object();
+    command["value"] = inner;
+    // Web battle signals expose their fields directly as well as via .value
+    // (moon-amulet reads command.phase); mirror them at the top level.
+    command["phase"] = phaseObj;
+    command["chosen"] = chosenWrap;
+    command["aim"] = aimWrap;
+    battleValue["command"] = command;
+    battleValue["self"] = battle && battle->self() ? liteFighterJson(*battle->self()) : ojson(nullptr);
+    ojson shownWrap = ojson::object();
+    shownWrap["value"] = nullptr;
+    battleValue["shown"] = shownWrap;
+    ojson fighters = ojson::object();
+    ojson all = ojson::array(), alive = ojson::array();
+    if (battle) {
+        for (auto& f : battle->fighters) {
+            all.push_back(liteFighterJson(f));
+            if (!f.dead) alive.push_back(liteFighterJson(f));
+        }
+    }
+    fighters["all"] = all;
+    fighters["alive"] = alive;
+    battleValue["fighters"] = fighters;
+    return battleValue;
+}
+
 void App::playModSound(const std::string& name) {
     if (modRuntime) {
         if (auto url = modRuntime->soundOverride(name)) {
@@ -746,18 +822,7 @@ void App::fetchModBundle() {
                 // (e.g. the starting-cards picker closes when a battle starts).
                 battleWrap["value"] = nullptr;
             } else {
-                ojson battleValue = ojson::object();
-                battleValue["command"] = ojson::object();
-                battleValue["command"]["value"] = nullptr;
-                battleValue["self"] = nullptr;
-                ojson shown = ojson::object();
-                shown["value"] = nullptr;
-                battleValue["shown"] = shown;
-                ojson fighters = ojson::object();
-                fighters["all"] = ojson::array();
-                fighters["alive"] = ojson::array();
-                battleValue["fighters"] = fighters;
-                battleWrap["value"] = battleValue;
+                battleWrap["value"] = liteBattleJson();
             }
             j["battle"] = battleWrap;
             return j.dump();

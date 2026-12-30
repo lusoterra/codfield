@@ -147,6 +147,11 @@ class App {
   int roomWatch = 0;
   ojson roomModsDoc = ojson::object(); // last room doc's "mods" state (for client mods)
   std::unique_ptr<ModRuntime> modRuntime; // streamed client mods (custom servers)
+  // Draws the native component for a view:<name> placeholder inside a
+  // wrapped vnode tree; set by the hook site for the duration of the draw.
+  std::function<float(float x, float y, float w)> nativeViewDrawer;
+  ojson liteBattleJson();
+  ojson liteFighterJson(const FighterState& f);
   std::string pendingModScreenId, pendingModScreen, pendingModScreenProps;
   Screen modScreenReturn = Screen::Menu;
   int modDialogId = -1;
