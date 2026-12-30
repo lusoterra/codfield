@@ -176,7 +176,22 @@ bool VkRenderer::createSwapchain() {
   ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ci.preTransform = caps.currentTransform;
   ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  // Prefer mailbox (latest frame wins: low latency, no FIFO queue buildup
+  // judder), then relaxed FIFO; plain FIFO is the guaranteed fallback.
   ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+  {
+    uint32_t modeCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(phys_, surface_, &modeCount, nullptr);
+    std::vector<VkPresentModeKHR> modes(modeCount);
+    if (modeCount) vkGetPhysicalDeviceSurfacePresentModesKHR(phys_, surface_, &modeCount, modes.data());
+    bool hasMailbox = false, hasRelaxed = false;
+    for (auto m : modes) {
+      if (m == VK_PRESENT_MODE_MAILBOX_KHR) hasMailbox = true;
+      if (m == VK_PRESENT_MODE_FIFO_RELAXED_KHR) hasRelaxed = true;
+    }
+    if (hasMailbox) ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+    else if (hasRelaxed) ci.presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+  }
   ci.clipped = VK_TRUE;
   // Destroy the previous swapchain before creating the new one. Wayland compositors
   // (KWin with wp_fifo_manager_v1) terminate the connection if two swapchains exist
@@ -390,7 +405,7 @@ bool VkRenderer::createCommandBuffers() {
   ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   ci.queueFamilyIndex = queueFamily_;
   if (vkCreateCommandPool(dev_, &ci, nullptr, &cmdPool_) != VK_SUCCESS) { lastError = "command pool failed"; return false; }
-  cmdBufs_.resize(2);
+  cmdBufs_.resize(kFramesInFlight);
   VkCommandBufferAllocateInfo ai{};
   ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
   ai.commandPool = cmdPool_;
@@ -404,10 +419,13 @@ bool VkRenderer::createSync() {
   VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-  if (vkCreateSemaphore(dev_, &si, nullptr, &semImageAvailable_) != VK_SUCCESS ||
-      vkCreateSemaphore(dev_, &si, nullptr, &semRenderFinished_) != VK_SUCCESS ||
-      vkCreateFence(dev_, &fi, nullptr, &fence_) != VK_SUCCESS) {
-    lastError = "sync objects failed"; return false;
+  slots_.assign(kFramesInFlight, FrameSlot{});
+  for (auto& slot : slots_) {
+    if (vkCreateSemaphore(dev_, &si, nullptr, &slot.semImageAvailable) != VK_SUCCESS ||
+        vkCreateSemaphore(dev_, &si, nullptr, &slot.semRenderFinished) != VK_SUCCESS ||
+        vkCreateFence(dev_, &fi, nullptr, &slot.fence) != VK_SUCCESS) {
+      lastError = "sync objects failed"; return false;
+    }
   }
   return true;
 }
@@ -428,12 +446,13 @@ void VkRenderer::destroyBuffer(VkBuffer& buf, VkDeviceMemory& mem) {
   mem = VK_NULL_HANDLE;
 }
 
-void VkRenderer::resetFenceSignaled() {
-  if (fence_) vkDestroyFence(dev_, fence_, nullptr);
-  fence_ = VK_NULL_HANDLE;
+void VkRenderer::resetFenceSignaled(uint32_t slot) {
+  FrameSlot& s = slots_[slot];
+  if (s.fence) vkDestroyFence(dev_, s.fence, nullptr);
+  s.fence = VK_NULL_HANDLE;
   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-  vkCreateFence(dev_, &fi, nullptr, &fence_);
+  vkCreateFence(dev_, &fi, nullptr, &s.fence);
 }
 
 bool VkRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props,
@@ -565,8 +584,9 @@ void VkRenderer::queueUpload(Texture t, int x, int y, int w, int h, const void* 
   uploads_.push_back(std::move(up));
 }
 
-void VkRenderer::flushUploads() {
+void VkRenderer::flushUploads(uint32_t slot) {
   if (uploads_.empty()) return;
+  FrameSlot& s = slots_[slot];
   // Lay all uploads out in one staging buffer. Failures leave uploads_ queued
   // for a retry on the next frame instead of submitting through bad handles.
   uploadOffsets_.assign(uploads_.size(), 0);
@@ -576,26 +596,27 @@ void VkRenderer::flushUploads() {
     offsets[i] = total;
     total += (uploads_[i].data.size() + 15) & ~(VkDeviceSize)15;
   }
-  if (total > stagingCap_) {
-    destroyBuffer(staging_, stagingMem_);
-    stagingCap_ = 0;
+  if (total > s.stagingCap) {
+    destroyBuffer(s.staging, s.stagingMem);
+    s.stagingCap = 0;
     VkDeviceSize cap = std::max(total, (VkDeviceSize)1024 * 1024);
     if (!createBuffer(cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging_, stagingMem_))
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, s.staging, s.stagingMem))
       return;
-    stagingCap_ = cap;
+    s.stagingCap = cap;
   }
   void* mapped = nullptr;
-  if (vkMapMemory(dev_, stagingMem_, 0, total, 0, &mapped) != VK_SUCCESS || !mapped) return;
+  if (vkMapMemory(dev_, s.stagingMem, 0, total, 0, &mapped) != VK_SUCCESS || !mapped) return;
   for (size_t i = 0; i < uploads_.size(); i++) memcpy((uint8_t*)mapped + offsets[i], uploads_[i].data.data(), uploads_[i].data.size());
-  vkUnmapMemory(dev_, stagingMem_);
+  vkUnmapMemory(dev_, s.stagingMem);
 
-  // The previous upload command buffer is complete by now: this flush runs in
-  // endFrame, after beginFrame waited for the fence of the frame that followed it.
-  if (uploadCmdPending_) {
-    vkFreeCommandBuffers(dev_, cmdPool_, 1, &uploadCmd_);
-    uploadCmd_ = VK_NULL_HANDLE;
-    uploadCmdPending_ = false;
+  // This slot's previous upload command buffer is complete by now: this
+  // flush runs in endFrame, after beginFrame waited for this slot's fence
+  // (the frame that followed that upload has finished on the GPU).
+  if (s.uploadCmdPending) {
+    vkFreeCommandBuffers(dev_, cmdPool_, 1, &s.uploadCmd);
+    s.uploadCmd = VK_NULL_HANDLE;
+    s.uploadCmdPending = false;
   }
   VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   cai.commandPool = cmdPool_;
@@ -620,7 +641,7 @@ void VkRenderer::flushUploads() {
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.imageOffset = {up.x, up.y, 0};
     region.imageExtent = {(uint32_t)up.w, (uint32_t)up.h, 1};
-    vkCmdCopyBufferToImage(cmd, staging_, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vkCmdCopyBufferToImage(cmd, s.staging, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     transitionImage(cmd, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
@@ -632,16 +653,16 @@ void VkRenderer::flushUploads() {
   si.pCommandBuffers = &cmd;
   // No queue-wide wait here: this is submitted on the same queue immediately
   // before the frame that samples the textures, so queue order guarantees the
-  // copies complete first. The staging buffer is only rewritten by the next
-  // flush, which happens after beginFrame has waited for this frame's fence.
+  // copies complete first. This slot's staging buffer is only rewritten when
+  // the slot comes around again, after beginFrame waited its fence.
   VkResult sr = vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE);
   if (sr != VK_SUCCESS) {
     vkFreeCommandBuffers(dev_, cmdPool_, 1, &cmd);
     return; // keep uploads queued for the next frame
   }
-  // Freed at the next flush, once the intervening frame's fence has passed.
-  uploadCmd_ = cmd;
-  uploadCmdPending_ = true;
+  // Freed at this slot's next flush, once its fence has passed again.
+  s.uploadCmd = cmd;
+  s.uploadCmdPending = true;
   uploads_.clear();
 }
 
@@ -752,22 +773,26 @@ bool VkRenderer::beginFrame(Color clear) {
     swapDirty_ = true;
     if (!recreateSwapchain(true)) return false;
   }
-  VkResult r = vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
+  curSlot_ = frame_ % kFramesInFlight;
+  FrameSlot& slot = slots_[curSlot_];
+  // Only this slot's earlier frame is waited on; the other slot may still be
+  // running on the GPU while the CPU records this frame.
+  VkResult r = vkWaitForFences(dev_, 1, &slot.fence, VK_TRUE, UINT64_MAX);
   if (r != VK_SUCCESS) return false;
-  r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, semImageAvailable_, VK_NULL_HANDLE, &imageIndex_);
+  r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, slot.semImageAvailable, VK_NULL_HANDLE, &imageIndex_);
   if (r == VK_ERROR_OUT_OF_DATE_KHR) {
     if (!recreateSwapchain(true)) return false;
-    r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, semImageAvailable_, VK_NULL_HANDLE, &imageIndex_);
+    r = vkAcquireNextImageKHR(dev_, swapchain_, UINT64_MAX, slot.semImageAvailable, VK_NULL_HANDLE, &imageIndex_);
   }
   if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return false;
   if (imageIndex_ >= framebuffers_.size()) { swapDirty_ = true; return false; }
   // From here the fence gets reset; any failure must leave a signaled fence
   // behind or the next vkWaitForFences would block forever.
-  if (vkResetFences(dev_, 1, &fence_) != VK_SUCCESS) { resetFenceSignaled(); return false; }
-  VkCommandBuffer cmd = cmdBufs_[frame_ % cmdBufs_.size()];
-  if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) { resetFenceSignaled(); return false; }
+  if (vkResetFences(dev_, 1, &slot.fence) != VK_SUCCESS) { resetFenceSignaled(curSlot_); return false; }
+  VkCommandBuffer cmd = cmdBufs_[curSlot_];
+  if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) { resetFenceSignaled(curSlot_); return false; }
   VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) { resetFenceSignaled(); return false; }
+  if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) { resetFenceSignaled(curSlot_); return false; }
 
   VkClearValue cv{};
   cv.color.float32[0] = clear.r; cv.color.float32[1] = clear.g; cv.color.float32[2] = clear.b; cv.color.float32[3] = clear.a;
@@ -811,32 +836,33 @@ bool VkRenderer::beginFrame(Color clear) {
 
 void VkRenderer::endFrame() {
   if (!frameActive_) return;
-  VkCommandBuffer cmd = cmdBufs_[frame_ % cmdBufs_.size()];
+  FrameSlot& slot = slots_[curSlot_];
+  VkCommandBuffer cmd = cmdBufs_[curSlot_];
   VkDeviceSize shotBytes = (VkDeviceSize)extent_.width * extent_.height * 4;
   bool shot = !screenshotPath_.empty() && readbackBuf_ != VK_NULL_HANDLE && readbackCap_ >= shotBytes;
-  flushUploads();
+  flushUploads(curSlot_);
 
   bool drewVerts = false;
   if (!frameVerts_.empty()) {
     VkDeviceSize bytes = frameVerts_.size() * sizeof(Vertex);
     bool vboOk = true;
-    if (bytes > vboCap_) {
-      destroyBuffer(vbo_, vboMem_);
-      vboCap_ = 0;
+    if (bytes > slot.vboCap) {
+      destroyBuffer(slot.vbo, slot.vboMem);
+      slot.vboCap = 0;
       VkDeviceSize cap = std::max(bytes, (VkDeviceSize)4 * 1024 * 1024);
       if (!createBuffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, vbo_, vboMem_)) {
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, slot.vbo, slot.vboMem)) {
         vboOk = false;
       } else {
-        vboCap_ = cap;
+        slot.vboCap = cap;
       }
     }
     void* mapped = nullptr;
-    if (vboOk && vkMapMemory(dev_, vboMem_, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped) {
+    if (vboOk && vkMapMemory(dev_, slot.vboMem, 0, bytes, 0, &mapped) == VK_SUCCESS && mapped) {
       memcpy(mapped, frameVerts_.data(), (size_t)bytes);
-      vkUnmapMemory(dev_, vboMem_);
+      vkUnmapMemory(dev_, slot.vboMem);
       VkDeviceSize off = 0;
-      vkCmdBindVertexBuffers(cmd, 0, 1, &vbo_, &off);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &slot.vbo, &off);
       Texture lastBound = kNoTexture;
       for (auto& dc : frameCmds_) {
         vkCmdSetScissor(cmd, 0, 1, &dc.scissor);
@@ -869,23 +895,23 @@ void VkRenderer::endFrame() {
   VkSubmitInfo si{};
   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
   si.waitSemaphoreCount = 1;
-  si.pWaitSemaphores = &semImageAvailable_;
+  si.pWaitSemaphores = &slot.semImageAvailable;
   si.pWaitDstStageMask = &waitStage;
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd;
   si.signalSemaphoreCount = 1;
-  si.pSignalSemaphores = &semRenderFinished_;
-  if (vkQueueSubmit(queue_, 1, &si, fence_) != VK_SUCCESS) {
+  si.pSignalSemaphores = &slot.semRenderFinished;
+  if (vkQueueSubmit(queue_, 1, &si, slot.fence) != VK_SUCCESS) {
     // The fence was reset in beginFrame and will never be signaled by this
     // failed submit; replace it so the next frame cannot hang waiting.
-    resetFenceSignaled();
+    resetFenceSignaled(curSlot_);
     frameActive_ = false;
     return;
   }
   // Normally the fence is waited on at the next beginFrame. A screenshot must
   // wait here because the readback is consumed on the CPU right away.
   if (shot) {
-    vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX);
+    vkWaitForFences(dev_, 1, &slot.fence, VK_TRUE, UINT64_MAX);
     void* mapped = nullptr;
     if (vkMapMemory(dev_, readbackMem_, 0, readbackCap_, 0, &mapped) == VK_SUCCESS && mapped) {
       int w = (int)extent_.width, h = (int)extent_.height;
@@ -907,7 +933,7 @@ void VkRenderer::endFrame() {
   VkPresentInfoKHR pi{};
   pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   pi.waitSemaphoreCount = 1;
-  pi.pWaitSemaphores = &semRenderFinished_;
+  pi.pWaitSemaphores = &slot.semRenderFinished;
   pi.swapchainCount = 1;
   pi.pSwapchains = &swapchain_;
   pi.pImageIndices = &imageIndex_;
@@ -920,14 +946,16 @@ void VkRenderer::endFrame() {
 void VkRenderer::shutdown() {
   if (!dev_) return;
   waitIdle();
-  destroyBuffer(staging_, stagingMem_);
-  stagingCap_ = 0;
-  if (uploadCmd_) { vkFreeCommandBuffers(dev_, cmdPool_, 1, &uploadCmd_); uploadCmd_ = VK_NULL_HANDLE; uploadCmdPending_ = false; }
+  for (auto& slot : slots_) {
+    destroyBuffer(slot.staging, slot.stagingMem);
+    slot.stagingCap = 0;
+    if (slot.uploadCmdPending) { vkFreeCommandBuffers(dev_, cmdPool_, 1, &slot.uploadCmd); slot.uploadCmd = VK_NULL_HANDLE; slot.uploadCmdPending = false; }
+    destroyBuffer(slot.vbo, slot.vboMem);
+    slot.vboCap = 0;
+  }
   uploads_.clear();
   for (size_t i = 1; i < textures_.size(); i++) destroyTexture((Texture)i);
   textures_.clear();
-  destroyBuffer(vbo_, vboMem_);
-  vboCap_ = 0;
   swapchainReady_ = false;
   // NOTE: the screenshot readback buffer is intentionally left for the driver to reclaim at
   // device destruction; destroying it after a copy crashes some software Vulkan drivers.
@@ -941,9 +969,12 @@ void VkRenderer::shutdown() {
   if (descPool_) vkDestroyDescriptorPool(dev_, descPool_, nullptr);
   if (sampler_) vkDestroySampler(dev_, sampler_, nullptr);
   if (cmdPool_) vkDestroyCommandPool(dev_, cmdPool_, nullptr);
-  if (semImageAvailable_) vkDestroySemaphore(dev_, semImageAvailable_, nullptr);
-  if (semRenderFinished_) vkDestroySemaphore(dev_, semRenderFinished_, nullptr);
-  if (fence_) vkDestroyFence(dev_, fence_, nullptr);
+  for (auto& slot : slots_) {
+    if (slot.semImageAvailable) vkDestroySemaphore(dev_, slot.semImageAvailable, nullptr);
+    if (slot.semRenderFinished) vkDestroySemaphore(dev_, slot.semRenderFinished, nullptr);
+    if (slot.fence) vkDestroyFence(dev_, slot.fence, nullptr);
+  }
+  slots_.clear();
   vkDestroyDevice(dev_, nullptr);
   if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
   if (instance_) vkDestroyInstance(instance_, nullptr);

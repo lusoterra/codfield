@@ -96,20 +96,36 @@ class VkRenderer {
     int x = 0, y = 0, w = 0, h = 0;
     std::vector<uint8_t> data;
   };
-  void flushUploads();
+  void flushUploads(uint32_t slot);
   void destroyBuffer(VkBuffer& buf, VkDeviceMemory& mem);
-  // Recreates the frame fence in signaled state after a begin/submit failure
-  // left it unsignaled, so the next vkWaitForFences cannot hang forever.
-  void resetFenceSignaled();
+  // Recreates a frame slot's fence in signaled state after a begin/submit
+  // failure left it unsignaled, so the next vkWaitForFences cannot hang forever.
+  void resetFenceSignaled(uint32_t slot);
   Texture createTextureInternal(int w, int h, int bytesPerPixel, VkFormat format);
   void queueUpload(Texture t, int x, int y, int w, int h, const void* data, size_t size);
   std::vector<PendingUpload> uploads_;
   std::vector<VkDeviceSize> uploadOffsets_;
-  VkBuffer staging_ = VK_NULL_HANDLE;
-  VkDeviceMemory stagingMem_ = VK_NULL_HANDLE;
-  VkDeviceSize stagingCap_ = 0;
-  VkCommandBuffer uploadCmd_ = VK_NULL_HANDLE;
-  bool uploadCmdPending_ = false; // freed at the next flush (past the frame fence)
+  // Per-frame-in-flight resources: the CPU may record the next frame while
+  // the GPU still runs the previous one, so each slot owns its fence,
+  // semaphores, vertex buffer and upload staging buffer. A slot's resources
+  // are only rewritten once its fence has been waited on again, which is
+  // what makes the overlap safe.
+  static constexpr uint32_t kFramesInFlight = 2;
+  struct FrameSlot {
+    VkFence fence = VK_NULL_HANDLE;
+    VkSemaphore semImageAvailable = VK_NULL_HANDLE;
+    VkSemaphore semRenderFinished = VK_NULL_HANDLE;
+    VkBuffer vbo = VK_NULL_HANDLE;
+    VkDeviceMemory vboMem = VK_NULL_HANDLE;
+    VkDeviceSize vboCap = 0;
+    VkBuffer staging = VK_NULL_HANDLE;
+    VkDeviceMemory stagingMem = VK_NULL_HANDLE;
+    VkDeviceSize stagingCap = 0;
+    VkCommandBuffer uploadCmd = VK_NULL_HANDLE;
+    bool uploadCmdPending = false; // freed when the slot is flushed again
+  };
+  std::vector<FrameSlot> slots_;
+  uint32_t curSlot_ = 0;
 
   SDL_Window* window_ = nullptr;
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -132,12 +148,6 @@ class VkRenderer {
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkCommandPool cmdPool_ = VK_NULL_HANDLE;
   std::vector<VkCommandBuffer> cmdBufs_;
-  VkSemaphore semImageAvailable_ = VK_NULL_HANDLE;
-  VkSemaphore semRenderFinished_ = VK_NULL_HANDLE;
-  VkFence fence_ = VK_NULL_HANDLE;
-  VkBuffer vbo_ = VK_NULL_HANDLE;
-  VkDeviceMemory vboMem_ = VK_NULL_HANDLE;
-  VkDeviceSize vboCap_ = 0;
   VkBuffer readbackBuf_ = VK_NULL_HANDLE;
   VkDeviceMemory readbackMem_ = VK_NULL_HANDLE;
   VkDeviceSize readbackCap_ = 0;
