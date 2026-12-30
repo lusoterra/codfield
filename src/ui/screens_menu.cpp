@@ -7,12 +7,26 @@ static void drawModeCard(App& app, const ModeInfo* mode, int baseIndex, const Re
   auto& p = app.p;
   // Dark mode: all cards share the surface ground with per-mode bright inks
   // (the mod's .mode-card overrides).
-  const Color ground = theme::darkMode ? Color::hex(0x1a1f29)
-                                        : (baseIndex == 0 ? theme::lavender : baseIndex == 1 ? theme::brand : theme::roseWhisper);
-  const Color ink = theme::darkMode ? (baseIndex == 0 ? Color::hex(0x72b7f5) : baseIndex == 1 ? Color::hex(0x4fd1a1) : Color::hex(0xf58ab5))
-                                    : (baseIndex == 0 ? theme::brandBlue : baseIndex == 1 ? theme::mint : theme::pink);
+  Color ground = theme::darkMode ? Color::hex(0x1a1f29)
+                                 : (baseIndex == 0 ? theme::lavender : baseIndex == 1 ? theme::brand : theme::roseWhisper);
+  Color ink = theme::darkMode ? (baseIndex == 0 ? Color::hex(0x72b7f5) : baseIndex == 1 ? Color::hex(0x4fd1a1) : Color::hex(0xf58ab5))
+                              : (baseIndex == 0 ? theme::brandBlue : baseIndex == 1 ? theme::mint : theme::pink);
   float frameInset = baseIndex == 1 ? 4.0f : 0.0f;
   float frameWidth = baseIndex == 1 ? 2.0f : 4.0f;
+  // Card colours from the mode mods' own CSS (data-key rules), which the
+  // browser applies but a native client has to reproduce: open-melee is a
+  // light mint card, tournament a cream-yellow/orange one, dungeon lilac.
+  // Their bases are all "private", so without this they would all render
+  // as dark Hidden Melee cards.
+  std::string key = mode ? mode->key : "";
+  if (!theme::darkMode) {
+    if (key == "open-melee") { ground = theme::mint; ink = theme::brand; frameInset = 0; frameWidth = 4; }
+    else if (key == "tournament") { ground = Color::hex(0xffdd99); ink = Color::hex(0xa8551a); frameInset = 0; frameWidth = 4; }
+    else if (key == "dungeon") { ground = Color::hex(0xeee4ff); ink = Color::hex(0x7744bb); frameInset = 0; frameWidth = 4; }
+  } else {
+    if (key == "tournament") ink = Color::hex(0xf7a35c);
+    else if (key == "dungeon") ink = Color::hex(0xbf9cff);
+  }
   float radius = 40.0f;
   p.rect(r.x, r.y, r.w, r.h, ground, radius);
   p.rect(r.x + frameInset, r.y + frameInset, r.w - 2 * frameInset, r.h - 2 * frameInset, Color(0, 0, 0, 0), radius - frameInset, frameWidth, ink);
@@ -34,6 +48,21 @@ static void drawModeCard(App& app, const ModeInfo* mode, int baseIndex, const Re
 void drawMenu(App& app) {
   drawBackdropImage(app, "/images/screens/menu.webp");
   auto keys = app.data.menuModes();
+  // The open-melee mod's stylesheet orders its card second and Training
+  // first (order: -1 / -2); reproduce that ordering when the mode exists.
+  bool hasOpenMelee = app.data.mode("open-melee") != nullptr &&
+      std::find(keys.begin(), keys.end(), "open-melee") != keys.end();
+  if (hasOpenMelee) {
+    std::vector<std::string> ordered;
+    auto take = [&](const char* k) {
+      auto it = std::find(keys.begin(), keys.end(), k);
+      if (it != keys.end()) ordered.push_back(*it);
+    };
+    take("training");
+    take("open-melee");
+    for (auto& k : keys) if (std::find(ordered.begin(), ordered.end(), k) == ordered.end()) ordered.push_back(k);
+    keys = ordered;
+  }
   int n = (int)keys.size();
   bool crowded = n > 3;
   auto countOf = [&](const std::string& key) {
@@ -51,6 +80,23 @@ void drawMenu(App& app) {
       if (app.clicked(r)) { app.play("click"); app.chooseModeCard(keys[i]); return; }
       y += 210;
     }
+    return;
+  }
+  // With exactly four cards the open-melee stylesheet stretches Training
+  // and Royal Duel across the full row (grid-column: 1 / -1), centered.
+  if (n == 4 && hasOpenMelee) {
+    float totalH = 3 * 200.0f + 2 * 10.0f;
+    float startY = 30 + 20 + std::max(0.0f, (640.0f - totalH) * 0.5f);
+    auto cardAt = [&](int i, const Rect& r) {
+      const ModeInfo* m = app.data.mode(keys[i]);
+      drawModeCard(app, m, m ? m->index : 0, r, countOf(keys[i]));
+      if (app.clicked(r)) { app.play("click"); app.chooseModeCard(keys[i]); return true; }
+      return false;
+    };
+    if (cardAt(0, Rect{(1080 - 500) / 2.0f, startY, 500, 200})) return;
+    if (cardAt(1, Rect{30, startY + 210, 500, 200})) return;
+    if (cardAt(2, Rect{550, startY + 210, 500, 200})) return;
+    if (cardAt(3, Rect{(1080 - 500) / 2.0f, startY + 420, 500, 200})) return;
     return;
   }
   // Crowded grid: two 500px columns, 10px row gap, 20px column gap, centered vertically in 640px.

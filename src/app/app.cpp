@@ -1592,6 +1592,11 @@ void App::drawBottomBar() {
     Rect sb{440, 690, 200, 30};
     face(sb, icons::SETTINGS_ICON, data.text("settings", "settings"));
     if (clicked(sb)) toggleSettings();
+  } else if (screen == Screen::Menu && data.isModOn("replays")) {
+    // The replays mod's bottom-bar button (web shows it centered on the menu).
+    Rect sb{440, 690, 200, 30};
+    face(sb, icons::HISTORY_ICON, data.nativeText("replays.title"));
+    if (clicked(sb)) { play("click"); replayOpen = true; wheelDelta = 0; }
   }
   // Volume controls at the right.
   int level = config.volume;
