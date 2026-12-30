@@ -1,5 +1,7 @@
 #include "util.h"
 
+#include <map>
+
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -38,6 +40,41 @@ std::optional<Color> Color::parse(std::string_view s) {
   if (s == "white") return Color(1, 1, 1, 1);
   if (s == "black") return Color(0, 0, 0, 1);
   if (s == "transparent") return Color(0, 0, 0, 0);
+  // CSS named colors (mod stylesheets use them): the basic keywords plus the
+  // common extended ones. Keys are lowercase; callers pass trimmed values.
+  static const std::map<std::string, uint32_t> kNamed = {
+      {"red", 0xff0000}, {"green", 0x008000}, {"lime", 0x00ff00}, {"blue", 0x0000ff}, {"yellow", 0xffff00},
+      {"cyan", 0x00ffff}, {"aqua", 0x00ffff}, {"magenta", 0xff00ff}, {"fuchsia", 0xff00ff}, {"gray", 0x808080},
+      {"grey", 0x808080}, {"silver", 0xc0c0c0}, {"maroon", 0x800000}, {"olive", 0x808000}, {"purple", 0x800080},
+      {"teal", 0x008080}, {"navy", 0x000080}, {"orange", 0xffa500}, {"pink", 0xffc0cb}, {"brown", 0xa52a2a},
+      {"gold", 0xffd700}, {"violet", 0xee82ee}, {"indigo", 0x4b0082}, {"coral", 0xff7f50}, {"salmon", 0xfa8072},
+      {"khaki", 0xf0e68c}, {"beige", 0xf5f5dc}, {"ivory", 0xfffff0}, {"tan", 0xd2b48c}, {"skyblue", 0x87ceeb},
+      {"steelblue", 0x4682b4}, {"seagreen", 0x2e8b57}, {"forestgreen", 0x228b22}, {"darkgreen", 0x006400},
+      {"lightgreen", 0x90ee90}, {"darkblue", 0x00008b}, {"lightblue", 0xadd8e6}, {"darkred", 0x8b0000},
+      {"crimson", 0xdc143c}, {"tomato", 0xff6347}, {"turquoise", 0x40e0d0}, {"lavender", 0xe6e6fa},
+      {"plum", 0xdda0dd}, {"orchid", 0xda70d6}, {"slategray", 0x708090}, {"slategrey", 0x708090},
+      {"dimgray", 0x696969}, {"dimgrey", 0x696969}, {"darkgray", 0xa9a9a9}, {"darkgrey", 0xa9a9a9},
+      {"lightgray", 0xd3d3d3}, {"lightgrey", 0xd3d3d3}, {"whitesmoke", 0xf5f5f5}, {"snow", 0xfffafa},
+      {"mintcream", 0xf5fffa}, {"honeydew", 0xf0fff0}, {"azure", 0xf0ffff}, {"aliceblue", 0xf0f8ff},
+      {"linen", 0xfaf0e6}, {"papayawhip", 0xffefd5}, {"peachpuff", 0xffdab9}, {"navajowhite", 0xffdead},
+      {"moccasin", 0xffe4b5}, {"bisque", 0xffe4c4}, {"blanchedalmond", 0xffebcd}, {"wheat", 0xf5deb3},
+      {"burlywood", 0xdeb887}, {"peru", 0xcd853f}, {"sienna", 0xa0522d}, {"chocolate", 0xd2691e},
+      {"firebrick", 0xb22222}, {"indianred", 0xcd5c5c}, {"darksalmon", 0xe9967a}, {"lightsalmon", 0xffa07a},
+      {"orangered", 0xff4500}, {"darkorange", 0xff8c00}, {"amber", 0xffbf00}, {"limegreen", 0x32cd32},
+      {"springgreen", 0x00ff7f}, {"aquamarine", 0x7fffd4}, {"palegreen", 0x98fb98}, {"mediumseagreen", 0x3cb371},
+      {"darkslategray", 0x2f4f4f}, {"darkslategrey", 0x2f4f4f}, {"lightslategray", 0x778899},
+      {"lightslategrey", 0x778899}, {"cadetblue", 0x5f9ea0}, {"deepskyblue", 0x00bfff}, {"dodgerblue", 0x1e90ff},
+      {"cornflowerblue", 0x6495ed}, {"royalblue", 0x4169e1}, {"mediumblue", 0x0000cd}, {"midnightblue", 0x191970},
+      {"darkviolet", 0x9400d3}, {"darkorchid", 0x9932cc}, {"mediumorchid", 0xba55d3}, {"blueviolet", 0x8a2be2},
+      {"mediumpurple", 0x9370db}, {"rebeccapurple", 0x663399}, {"darkmagenta", 0x8b008b}, {"mediumvioletred", 0xc71585},
+      {"deeppink", 0xff1493}, {"hotpink", 0xff69b4}, {"lightpink", 0xffb6c1}, {"palevioletred", 0xdb7093},
+  };
+  {
+    std::string lower(s);
+    for (auto& c : lower) c = (char)std::tolower((unsigned char)c);
+    auto it = kNamed.find(lower);
+    if (it != kNamed.end()) return Color::hex(it->second);
+  }
   if (s.rfind("rgb(", 0) == 0 || s.rfind("rgba(", 0) == 0) {
     // CSS rgb()/rgba(): channels are numbers (0-255) or percentages, alpha is
     // a number (0-1) or percentage. Anything unparsable is rejected outright.

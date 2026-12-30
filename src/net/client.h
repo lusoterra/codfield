@@ -37,6 +37,9 @@ class ApiClient {
   void unwatch(int id);
   void fetchText(const std::string& path, std::function<void(int status, const std::string& body)> cb);
   void fetchMods(std::function<void(int status, const std::string& body, const std::string& etag)> cb);
+  // HEAD /mods.json: reports the server's current mods ETag (the web client
+  // reloads when it differs from the one its page started with).
+  void fetchModsVersion(std::function<void(int status, const std::string& etag)> cb);
 
   // Drives polling-based watches on the official backend. Call once per frame on the main thread.
   void poll(uint64_t nowMs);

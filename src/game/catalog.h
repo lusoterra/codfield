@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "game/model.h"
+#include "game/modstream.h"
 #include "platform.h"
 
 namespace gf {
@@ -19,6 +20,14 @@ class GameData {
   bool loadBase(const std::string& assetsRoot, const std::string& language, std::string* error = nullptr);
   // Parses /mods.json from the server. Empty/null JSON clears the mods.
   void setMods(const ojson& modsJson);
+  // Parses the {id, client, style} entries out of the server's /main.js
+  // bundle (the streamed interface payloads of its mods).
+  void setModBundle(const std::string& js);
+  const std::vector<ModStyleSource>& modStyles() const { return modStyles_; }
+  const ModStyleSource* modStyle(const std::string& id) const;
+  // Bump whenever the effective setup (mods on, settings, player choice)
+  // changes, so the theme can be reapplied exactly when it must.
+  uint64_t themeVersion() const { return themeVersion_; }
   void setConfig(Config* cfg) { cfg_ = cfg; }
   const Config* config() const { return cfg_; }
   void refreshPlayerChoice();
@@ -113,6 +122,8 @@ class GameData {
 
   // Mod content.
   std::vector<ModInfo> mods_;
+  std::vector<ModStyleSource> modStyles_;
+  uint64_t themeVersion_ = 0;
   std::vector<ModeInfo> modes_;
   std::unordered_map<std::string, RoomSetup> setups_;
   std::unordered_map<std::string, std::map<std::string, ojson>> locales_; // mod -> lang -> groups

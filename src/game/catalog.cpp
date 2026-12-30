@@ -542,7 +542,18 @@ void GameData::buildTexts() {
   applyLocales(true);
 }
 
+void GameData::setModBundle(const std::string& js) {
+  modStyles_ = parseModBundle(js);
+  themeVersion_++;
+}
+
+const ModStyleSource* GameData::modStyle(const std::string& id) const {
+  for (auto& s : modStyles_) if (s.id == id) return &s;
+  return nullptr;
+}
+
 void GameData::applySetup() {
+  themeVersion_++;
   catalog_ = baseCards_;
   // Apply patches.
   for (auto& patch : setup_.patches) {
@@ -673,7 +684,13 @@ bool GameData::isModeShownByDefault(const std::string& key) const {
 
 bool GameData::modeCanHide(const std::string& key) const {
   const ModeInfo* m = mode(key);
-  if (!m || m->modId.empty()) return false;
+  if (!m) return false;
+  if (m->modId.empty()) {
+    // Original modes can be hidden only while the hide-original-modes mod
+    // is on for the player (its client code sets originalModes.canHide in
+    // the web client; this is the native equivalent).
+    return isModOn("hide-original-modes");
+  }
   const ModInfo* mi = mod(m->modId);
   return mi ? mi->isListed : false;
 }
@@ -732,6 +749,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Server sign-in failed: "},
             {"settings.credits", "Credits"},
             {"settings.interfaceMods", "Interface mods"},
+            {"settings.modes", "Modes"},
             {"settings.on", "On"},
             {"settings.off", "Off"},
             {"settings.searchMods", "Search mods"},
@@ -772,6 +790,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Error al iniciar sesión en el servidor: "},
             {"settings.credits", "Créditos"},
             {"settings.interfaceMods", "Mods de interfaz"},
+            {"settings.modes", "Modos"},
             {"settings.on", "Activado"},
             {"settings.off", "Desactivado"},
             {"settings.searchMods", "Buscar mods"},
@@ -812,6 +831,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Échec de la connexion au serveur : "},
             {"settings.credits", "Crédits"},
             {"settings.interfaceMods", "Mods d'interface"},
+            {"settings.modes", "Modes"},
             {"settings.on", "Activé"},
             {"settings.off", "Désactivé"},
             {"settings.searchMods", "Rechercher des mods"},
@@ -852,6 +872,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "サーバーへのログインに失敗しました: "},
             {"settings.credits", "クレジット"},
             {"settings.interfaceMods", "インターフェイス mod"},
+            {"settings.modes", "モード"},
             {"settings.on", "オン"},
             {"settings.off", "オフ"},
             {"settings.searchMods", "mod を検索"},
@@ -892,6 +913,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "서버 로그인 실패: "},
             {"settings.credits", "크레딧"},
             {"settings.interfaceMods", "인터페이스 모드"},
+            {"settings.modes", "모드"},
             {"settings.on", "켜짐"},
             {"settings.off", "꺼짐"},
             {"settings.searchMods", "모드 검색"},
@@ -932,6 +954,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Falha no login no servidor: "},
             {"settings.credits", "Créditos"},
             {"settings.interfaceMods", "Mods de interface"},
+            {"settings.modes", "Modos"},
             {"settings.on", "Ativado"},
             {"settings.off", "Desativado"},
             {"settings.searchMods", "Buscar mods"},
@@ -972,6 +995,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Ошибка входа на сервер: "},
             {"settings.credits", "Авторы"},
             {"settings.interfaceMods", "Интерфейсные моды"},
+            {"settings.modes", "Режимы"},
             {"settings.on", "Вкл"},
             {"settings.off", "Выкл"},
             {"settings.searchMods", "Поиск модов"},
@@ -1012,6 +1036,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "Sunucuda oturum açma başarısız: "},
             {"settings.credits", "Kredi"},
             {"settings.interfaceMods", "Arayüz modları"},
+            {"settings.modes", "Modlar"},
             {"settings.on", "Açık"},
             {"settings.off", "Kapalı"},
             {"settings.searchMods", "Mod ara"},
@@ -1052,6 +1077,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "服务器登录失败："},
             {"settings.credits", "制作名单"},
             {"settings.interfaceMods", "界面模组"},
+            {"settings.modes", "模式"},
             {"settings.on", "开"},
             {"settings.off", "关"},
             {"settings.searchMods", "搜索模组"},
@@ -1092,6 +1118,7 @@ static const std::map<std::string, std::map<std::string, const char*>> kNativeTe
             {"app.serverSignInFailed", "伺服器登入失敗："},
             {"settings.credits", "製作名單"},
             {"settings.interfaceMods", "介面模組"},
+            {"settings.modes", "模式"},
             {"settings.on", "開"},
             {"settings.off", "關"},
             {"settings.searchMods", "搜尋模組"},

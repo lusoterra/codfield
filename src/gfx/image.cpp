@@ -1,5 +1,7 @@
 #include "gfx/image.h"
 
+#include <cstdlib>
+
 #include <webp/decode.h>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -49,29 +51,99 @@ void ImageCache::clear() {
     for (auto& [path, t] : cache_) if (t != kNoTexture) vk_->destroyTexture(t);
     for (auto& [key, t] : svgCache_) if (t != kNoTexture) vk_->destroyTexture(t);
     for (auto& [key, t] : svgAssetCache_) if (t != kNoTexture) vk_->destroyTexture(t);
+    for (auto& [key, t] : remoteCache_) if (t != kNoTexture) vk_->destroyTexture(t);
+    for (auto& [t, ticks] : graveyard_) if (t != kNoTexture) vk_->destroyTexture(t);
   }
   cache_.clear();
   svgCache_.clear();
   svgAssetCache_.clear();
+  remoteCache_.clear();
+  remoteAttempted_.clear();
+  graveyard_.clear();
+}
+
+void ImageCache::startRemoteFetch(const std::string& path) {
+  if (!remoteFetcher_ || path.empty()) return;
+  if (!remoteAttempted_.insert(path).second) return;
+  uint64_t gen = remoteGeneration_;
+  // The fetcher's callback must run on the main thread (Network::drain
+  // delivers ApiClient callbacks there), like every other texture creation.
+  remoteFetcher_(path, [this, path, gen](bool ok, const std::string& bytes) {
+    static const bool debugImages = getenv("GODFIELD_DEBUG_IMAGES") != nullptr;
+    if (debugImages) fprintf(stderr, "image: %s -> %s\n", ok ? "fetched" : "failed", path.c_str());
+    if (gen != remoteGeneration_ || !ok) return;
+    ImageData img;
+    std::string err;
+    if (!loadImageBytes((const uint8_t*)bytes.data(), bytes.size(), img, &err)) {
+      fprintf(stderr, "image: %s (from server)\n", err.c_str());
+      return;
+    }
+    Texture t = vk_->createTextureRGBA(img.rgba.data(), img.w, img.h);
+    if (t == kNoTexture) return;
+    auto old = remoteCache_.find(path);
+    if (old != remoteCache_.end() && old->second != kNoTexture) graveyard_.push_back({old->second, 2});
+    remoteCache_[path] = t;
+  });
+}
+
+void ImageCache::prefetchRemote(const std::string& path) { startRemoteFetch(path); }
+
+void ImageCache::clearRemote() {
+  remoteGeneration_++;
+  for (auto& [path, t] : remoteCache_)
+    if (t != kNoTexture) graveyard_.push_back({t, 2});
+  remoteCache_.clear();
+  remoteAttempted_.clear();
+}
+
+void ImageCache::frameTick() {
+  for (size_t i = 0; i < graveyard_.size();) {
+    if (--graveyard_[i].second < 0) {
+      if (vk_ && graveyard_[i].first != kNoTexture) vk_->destroyTexture(graveyard_[i].first);
+      graveyard_[i] = graveyard_.back();
+      graveyard_.pop_back();
+    } else {
+      i++;
+    }
+  }
 }
 
 Texture ImageCache::asset(const std::string& path) {
+  auto rit = remoteCache_.find(path);
+  if (rit != remoteCache_.end()) return rit->second;
   auto it = cache_.find(path);
-  if (it != cache_.end()) return it->second;
+  if (it != cache_.end()) {
+    if (it->second == kNoTexture) startRemoteFetch(path);
+    return it->second;
+  }
   std::string full = resolve(path);
   ImageData img;
   std::string err;
   Texture t = kNoTexture;
   if (loadImageFile(full, img, &err)) {
     t = vk_->createTextureRGBA(img.rgba.data(), img.w, img.h);
-    // Cache successes and missing-file failures, but retry after a transient
-    // GPU allocation failure instead of blanking the asset until restart.
+    // Cache successes (and, when no remote source may replace a failure,
+    // missing-file failures), but retry after a transient GPU allocation
+    // failure instead of blanking the asset until restart.
     if (t != kNoTexture) cache_[path] = t;
+    else if (!remoteFetcher_) cache_[path] = t;
   } else {
-    if (!path.empty()) fprintf(stderr, "image: %s\n", err.c_str());
-    cache_[path] = t;
+    if (remoteFetcher_) {
+      // Record the local miss without the once-only failure print: the
+      // server copy may still arrive and win.
+      cache_[path] = t;
+      startRemoteFetch(path);
+    } else {
+      if (!path.empty()) fprintf(stderr, "image: %s\n", err.c_str());
+      cache_[path] = t;
+    }
   }
   return t;
+}
+
+Texture ImageCache::assetOrRemote(const std::string& path, const std::string& serverBase) {
+  (void)serverBase; // the installed RemoteFetcher already targets the server
+  return asset(path);
 }
 
 Texture ImageCache::fromData(const ImageData& data) {

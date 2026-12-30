@@ -73,6 +73,11 @@ inline Color barFace = Color::hex(0xeeffee); // bar button face background
 inline Color barText = Color::hex(0x008f6f); // bar button icon/label color
 inline Color barInk = Color::hex(0xeeffee);  // light text/icons directly on the bar
 void applyDarkMode(bool dark);
+// Rebuilds the palette from the base colors plus the :root custom properties
+// of every streamed mod style that is on (in server load order). This is the
+// generic path dark-mode also goes through; applyDarkMode's special case
+// remains the base layer underneath it.
+void applyModTheme(const GameData& data);
 
 Color teamGround(int team);
 Color teamLine(int team);

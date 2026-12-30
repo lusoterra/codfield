@@ -218,7 +218,6 @@ void App::exitReplay() {
   } else {
     data.setMods(ojson());
   }
-  theme::applyDarkMode(data.isModOn("dark-mode"));
   data.enterSetup(roomMode.empty() ? std::string("training") : roomMode, std::nullopt);
   screen = Screen::Menu;
 }
@@ -297,7 +296,6 @@ bool App::init(int argc, char** argv) {
   data.setConfig(&config);
   std::string lang = !opts.languageOverride.empty() ? opts.languageOverride : detectLanguage(config);
   if (!data.loadBase(assetsDir, lang, &err)) { fprintf(stderr, "data: %s\n", err.c_str()); return false; }
-  theme::applyDarkMode(data.isModOn("dark-mode"));
 
   network.init();
   network.drain(); // no-op; initializes queue thread-safety
@@ -467,7 +465,10 @@ void App::toggleSettings() {
   creditsOpen = false;
   replayOpen = false;
   if (screen == Screen::Settings) screen = config.userName.empty() ? Screen::Home : Screen::Menu;
-  else screen = Screen::Settings;
+  else {
+    screen = Screen::Settings;
+    pageScroll = 0;
+  }
   activeFieldId.clear();
   activeBuffer = nullptr;
   activeSubmit = nullptr;
@@ -508,6 +509,20 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   authError.clear();
   modsLoaded = false;
   lastModsJson.clear();
+  modsEtag.clear();
+  modsRefreshInFlight = false;
+  bundleFetchInFlight = false;
+  data.setModBundle("");
+  images.clearRemote();
+  // Mod images stream from the server that hosts the mods (callbacks land
+  // on the main thread via Network::drain, like all texture creation).
+  if (server.official) {
+    images.setRemoteFetcher(nullptr);
+  } else {
+    images.setRemoteFetcher([this](const std::string& path, std::function<void(bool, const std::string&)> cb) {
+      api.fetchText(path, [cb](int status, const std::string& body) { cb(status == 200, body); });
+    });
+  }
   userCount = ojson::object();
   hasUpdatedAccount = false;
   autoTrainingStarted = false;
@@ -521,21 +536,63 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
     api.ensureAuth([this](bool ok, const std::string& error) { onAuth(ok, error); });
     return;
   }
-  api.fetchMods([this](int status, const std::string& body, const std::string&) {
-    if (status == 200) {
-      try {
-        ojson j = ojson::parse(body);
-        lastModsJson = body;
-        data.setMods(j);
-        modsLoaded = true;
-      } catch (...) {}
-    } else {
-      data.setMods(ojson());
-      modsLoaded = true;
-    }
-    theme::applyDarkMode(data.isModOn("dark-mode"));
-  });
+  api.fetchMods([this](int status, const std::string& body, const std::string& etag) { onModsFetched(status, body, etag); });
   api.ensureAuth([this](bool ok, const std::string& error) { onAuth(ok, error); });
+}
+
+void App::onModsFetched(int status, const std::string& body, const std::string& etag) {
+  modsEtag = etag;
+  if (status == 200) {
+    try {
+      ojson j = ojson::parse(body);
+      lastModsJson = body;
+      data.setMods(j);
+      modsLoaded = true;
+      fetchModBundle();
+      prefetchModImages();
+      return;
+    } catch (...) {
+    }
+  }
+  data.setMods(ojson());
+  modsLoaded = true;
+}
+
+void App::fetchModBundle() {
+  if (server.official || bundleFetchInFlight) return;
+  bundleFetchInFlight = true;
+  // The server compiles every mod's style.css (and client code) into its web
+  // bundle; the styles stream to us inside /main.js.
+  api.fetchText("/main.js", [this](int status, const std::string& body) {
+    bundleFetchInFlight = false;
+    if (status != 200 || body.size() > 32u * 1024 * 1024) return;
+    data.setModBundle(body);
+    fprintf(stderr, "mods: streamed %zu mod styles from server bundle\n", data.modStyles().size());
+  });
+}
+
+void App::checkModsChanged() {
+  // Mirrors the web client's reloadIfModsChanged, applied live instead of
+  // via a page reload: if the server restarted with other mods, refetch.
+  if (server.official || modsRefreshInFlight || bundleFetchInFlight || modsEtag.empty() || !modsLoaded) return;
+  modsRefreshInFlight = true;
+  api.fetchModsVersion([this](int status, const std::string& etag) {
+    modsRefreshInFlight = false;
+    if (status != 200 || etag.empty() || etag == modsEtag) return;
+    fprintf(stderr, "mods: server mods changed, refreshing\n");
+    images.clearRemote();
+    api.fetchMods([this](int s, const std::string& b, const std::string& e) { onModsFetched(s, b, e); });
+  });
+}
+
+void App::prefetchModImages() {
+    if (server.official) return;
+    // Only absolute imageName paths are warmed eagerly (they exist solely on
+    // the server). Ordinary mod-card images stream lazily the first time a
+    // screen draws them (ImageCache::asset), which bounds the fetch burst.
+    for (auto& card : data.cards()) {
+        if (!card.imageName.empty() && card.imageName[0] == '/') images.prefetchRemote(data.itemImagePath(card));
+    }
 }
 
 void App::onAuth(bool ok, const std::string& error) {
@@ -551,6 +608,7 @@ void App::onAuth(bool ok, const std::string& error) {
   authError.clear();
   if (userCountWatch) api.unwatch(userCountWatch);
   startUserCountWatch();
+  checkModsChanged();
   if (pendingEnter && !config.userName.empty()) {
     pendingEnter = false;
     submitName(config.userName);
@@ -636,7 +694,6 @@ void App::setLanguage(const std::string& lang) {
   } else {
     data.setMods(ojson());
   }
-  theme::applyDarkMode(data.isModOn("dark-mode"));
   // Refresh the name of the current mode setup.
   if (!roomId.empty()) data.enterSetup(roomMode, std::nullopt);
   closeDialog();
@@ -647,6 +704,7 @@ void App::setLanguage(const std::string& lang) {
 void App::chooseModeCard(const std::string& modeKey) {
   const ModeInfo* m = data.mode(modeKey);
   if (!m) return;
+  if (authReady) checkModsChanged();
   if (!authReady) {
     if (!serverChosen) showToast(data.nativeText("app.selectServer"), 3.0);
     else if (authFailed) showToast(data.nativeText("app.signInFailed") + authError, 4.0);
@@ -1740,6 +1798,7 @@ static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float&
 }
 
 void App::draw() {
+  images.frameTick();
   if (!vk.beginFrame(theme::page)) {
     // A failed frame must still consume this frame's transient input, or a
     // held Backspace/Enter/click would replay against later frames.
@@ -1762,6 +1821,10 @@ void App::draw() {
   hoverTextCursor = false;
   p.beginFrame();
   p.setTransform(frameScale, frameOriginX, frameOriginY);
+  if (data.themeVersion() != appliedThemeVersion) {
+    appliedThemeVersion = data.themeVersion();
+    theme::applyModTheme(data);
+  }
   // The shell.
   p.rect(0, 0, 1080, 720, theme::bar);
 

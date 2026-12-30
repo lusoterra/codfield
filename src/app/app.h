@@ -128,6 +128,10 @@ class App {
   double toastUntil = 0;
   std::string lastModsJson; // raw mods content currently applied
   bool modsLoaded = false;
+  std::string modsEtag; // ETag of the applied /mods.json (web reloads when it changes)
+  bool modsRefreshInFlight = false;
+  bool bundleFetchInFlight = false;
+  uint64_t appliedThemeVersion = UINT64_MAX; // GameData theme version last applied
 
   // Network state.
   bool authReady = false;
@@ -291,6 +295,12 @@ class App {
   void fetchDuelRecord();
   void loadRanking();
   void fetchOpenRooms();
+  // Server-streamed mods: /mods.json ETag refresh, /main.js style bundle,
+  // and server-hosted mod images.
+  void onModsFetched(int status, const std::string& body, const std::string& etag);
+  void fetchModBundle();
+  void checkModsChanged();
+  void prefetchModImages();
 
   // Drawing.
   void draw();

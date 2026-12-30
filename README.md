@@ -26,10 +26,19 @@ server in the Server menu.
 - **Official server:** anonymous Firebase sign-in with token refresh, Cloud
   Function calls and Firestore document polling. Only Training against bots is
   used on the official server.
-- **Data-only mods:** `/mods.json` is read for added cards, categories,
-  elements, curses, guardians, modes, abilities, rules, patches, hidden cards
-  and localizations; room `setup` documents are applied and switch card data,
-  rules and texts per room. Client-code mods (`client.tsx`) are not run.
+- **Mods, streamed from the server:** `/mods.json` is read for added cards,
+  categories, elements, curses, guardians, modes, abilities, rules, patches,
+  hidden cards and localizations; room `setup` documents are applied and
+  switch card data, rules and texts per room. The ETag is tracked and mods
+  refresh live when the server changes them. Each mod's `style.css` is
+  streamed inside the server's web bundle (`/main.js`) and its `:root` theme
+  variables are applied generically (so theme mods work without a native
+  port), and mod images are fetched from the server on demand. Settings
+  carries the per-player mod switches with their settings, plus the
+  menu-modes toggles. Mods' `client.tsx` code itself is not executed: the
+  known interface mods (dark mode, Open Melee rooms, replays, ...) are
+  reimplemented natively, and unknown mod battle events are shown
+  generically from their payload.
 - **Screens:** Home, mode menu, Training room (trainee count and Apocalypse
   pickers), Settings (language, interface mods, volume, servers), the
   Bible/reference overlay, and the server dialog.

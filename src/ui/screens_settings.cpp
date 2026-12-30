@@ -80,6 +80,17 @@ void drawSettings(App& app) {
   y += 40 + 30;
 
   // Player mods (mods that only change the interface) from the server.
+    // This section (mods + menu modes) scrolls when the lists are long.
+    float modsTop = y;
+    {
+        float wheel = app.wheelDelta;
+        app.wheelDelta = 0;
+        float visibleH = std::max(60.0f, 690.0f - modsTop);
+        app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - visibleH));
+    }
+    float modsScroll = app.pageScroll;
+    y -= modsScroll;
+    p.pushClip(gx, modsTop, 700, 690 - modsTop);
   auto pmods = app.data.playerModsForMenu();
   if (!pmods.empty()) {
     p.text(app.data.nativeText("settings.interfaceMods"), gx, y, 28, true, theme::olive, 36);
@@ -105,7 +116,7 @@ void drawSettings(App& app) {
       std::string state = on ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off");
       p.text(state, row.x + row.w - 88, row.y, 24, true, on ? theme::green : theme::gray, 38, Align::Center, 76, true);
       drawPressOverlay(app, row, 8);
-      if (app.clicked(row)) {
+      if (y >= modsTop && y < 690 && app.clicked(row)) {
         app.play("click");
         // Store the change relative to defaults using the same ModChanges format as the browser client.
         if (!app.config.hasPlayerMods || !app.config.playerMods.is_object()) app.config.playerMods = ojson::object();
@@ -113,13 +124,110 @@ void drawSettings(App& app) {
         app.config.playerMods["mods"][id] = !on;
         app.config.hasPlayerMods = true;
         app.saveConfig();
-        app.data.refreshPlayerChoice();
-        theme::applyDarkMode(app.data.isModOn("dark-mode")); // instant, no restart needed
+        app.data.refreshPlayerChoice(); // reapplies the theme on the next frame
+        return;
       }
       y += 44;
-      if (y > 650) break;
+      if (on) {
+        // The mod's own settings, like the web client's ModList options.
+        const ojson& vals = app.data.modSettings(id);
+        for (auto& [key, def] : m->settings) {
+          std::string label = app.data.modText(id, "settings." + key);
+          if (label.empty()) label = key;
+          p.text(label, gx + 24, y, 21, false, theme::text, 32, Align::Left, 340, true);
+          ojson val;
+          if (vals.is_object() && vals.contains(key)) val = vals[key];
+          else if (def.type == ModSettingDef::Type::Bool) val = def.boolean;
+          else if (def.type == ModSettingDef::Type::Number) val = def.number;
+          else val = def.str;
+          auto storeSetting = [&](const ojson& v) {
+            if (!app.config.hasPlayerMods || !app.config.playerMods.is_object()) app.config.playerMods = ojson::object();
+            if (!app.config.playerMods.contains("settings") || !app.config.playerMods["settings"].is_object()) app.config.playerMods["settings"] = ojson::object();
+            if (!app.config.playerMods["settings"].contains(id) || !app.config.playerMods["settings"][id].is_object()) app.config.playerMods["settings"][id] = ojson::object();
+            app.config.playerMods["settings"][id][key] = v;
+            app.config.hasPlayerMods = true;
+            app.saveConfig();
+            app.data.refreshPlayerChoice();
+          };
+          if (def.type == ModSettingDef::Type::Bool) {
+            bool cur = val.is_boolean() && val.get<bool>();
+            Rect b{gx + 560, y, 110, 34};
+            p.rect(b.x, b.y, b.w, b.h, theme::brandBlue, 17);
+            p.text(cur ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off"), b.x, b.y, 20, true, theme::mint, b.h, Align::Center, b.w);
+            drawPressOverlay(app, b, 17);
+            if (y >= modsTop && y < 690 && app.clicked(b)) { app.play("click"); storeSetting(!cur); return; }
+          } else if (def.type == ModSettingDef::Type::Number) {
+            double cur = val.is_number() ? val.get<double>() : def.number;
+            Rect minus{gx + 470, y, 36, 34}, plus{gx + 634, y, 36, 34};
+            p.rect(minus.x, minus.y, minus.w, minus.h, theme::brandBlue, 8);
+            p.text("-", minus.x, minus.y, 24, true, theme::mint, minus.h, Align::Center, minus.w);
+            p.rect(plus.x, plus.y, plus.w, plus.h, theme::brandBlue, 8);
+            p.text("+", plus.x, plus.y, 24, true, theme::mint, plus.h, Align::Center, plus.w);
+            p.text(std::to_string((long long)cur), gx + 506, y, 22, true, theme::brand, 34, Align::Center, 128);
+            drawPressOverlay(app, minus, 8);
+            drawPressOverlay(app, plus, 8);
+            if (y >= modsTop && y < 690 && app.clicked(minus)) { app.play("click"); storeSetting(std::max(def.min, cur - 1)); return; }
+            if (y >= modsTop && y < 690 && app.clicked(plus)) { app.play("click"); storeSetting(std::min(def.max, cur + 1)); return; }
+          } else {
+            std::string cur = val.is_string() ? val.get<std::string>() : def.str;
+            std::string shown = app.data.modText(id, "settings." + key + "." + cur);
+            if (shown.empty()) shown = cur;
+            Rect b{gx + 470, y, 200, 34};
+            p.rect(b.x, b.y, b.w, b.h, theme::brandBlue, 8);
+            p.text(shown, b.x, b.y, 19, true, theme::mint, b.h, Align::Center, b.w - 12, true);
+            drawPressOverlay(app, b, 8);
+            if (y >= modsTop && y < 690 && app.clicked(b)) {
+              app.play("click");
+              int idx2 = 0;
+              for (int i = 0; i < (int)def.options.size(); i++) if (def.options[i] == cur) idx2 = i;
+              if (!def.options.empty()) storeSetting(def.options[(idx2 + 1) % (int)def.options.size()]);
+              return;
+            }
+          }
+          y += 38;
+          if (y > 735) break;
+        }
+      }
+      if (y > 735) break;
     }
   }
+
+  // Modes shown in the menu (the web client's MenuModes in Settings).
+  {
+    std::vector<const ModeInfo*> optional;
+    for (auto& m : app.data.modes())
+      if (app.data.modeCanHide(m.key)) optional.push_back(&m);
+    if (!optional.empty()) {
+      p.text(app.data.nativeText("settings.modes"), gx, y, 28, true, theme::olive, 36);
+      y += 42;
+      auto shownModes = app.data.menuModes();
+      for (auto* m : optional) {
+        bool shown = std::find(shownModes.begin(), shownModes.end(), m->key) != shownModes.end();
+        Rect row{gx, y, 700, 38};
+        p.rect(row.x, row.y, row.w, row.h, shown ? theme::mint : theme::neutral, 8, 1, theme::olive);
+        std::string nm = app.data.modeName(m->key);
+        if (nm.empty()) nm = m->key;
+        p.text(nm, row.x + 12, row.y, 24, true, theme::brand, 38, Align::Left, 560, true);
+        std::string state = shown ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off");
+        p.text(state, row.x + row.w - 88, row.y, 24, true, shown ? theme::green : theme::gray, 38, Align::Center, 76, true);
+        drawPressOverlay(app, row, 8);
+        if (y >= modsTop && y < 690 && app.clicked(row)) {
+          app.play("click");
+          if (!app.config.hasModes || !app.config.modes.is_object()) app.config.modes = ojson::object();
+          // Only the difference from the default is stored, like the browser.
+          if (shown == app.data.isModeShownByDefault(m->key)) app.config.modes[m->key] = !shown;
+          else app.config.modes.erase(m->key);
+          app.config.hasModes = true;
+          app.saveConfig();
+          return;
+        }
+        y += 44;
+        if (y > 735) break;
+      }
+    }
+  }
+    p.popClip();
+    app.pageScrollMax = (y + modsScroll) - modsTop;
 }
 
 static float pageScrollUpdate(App& app, float contentBottom) {

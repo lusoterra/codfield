@@ -159,12 +159,21 @@ void Network::request(std::string method, std::string url, std::string body, std
       CURLcode rc = curl_easy_perform(h);
       if (rc != CURLE_OK) res.error = curl_easy_strerror(rc);
       curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &res.status);
-      // Content type of the last header block.
+      // Content type and ETag of the last header block.
       size_t pos = respHeaders.rfind("content-type:");
       if (pos == std::string::npos) pos = respHeaders.rfind("Content-Type:");
       if (pos != std::string::npos) {
         size_t eol = respHeaders.find("\r\n", pos);
         res.contentType = respHeaders.substr(pos + 13, eol == std::string::npos ? std::string::npos : eol - pos - 13);
+      }
+      size_t ep = respHeaders.rfind("etag:");
+      if (ep == std::string::npos) ep = respHeaders.rfind("ETag:");
+      if (ep != std::string::npos) {
+        size_t eol = respHeaders.find("\r\n", ep);
+        std::string v = respHeaders.substr(ep + 5, eol == std::string::npos ? std::string::npos : eol - ep - 5);
+        size_t b = v.find_first_not_of(" \t");
+        size_t e = v.find_last_not_of(" \t\r");
+        if (b != std::string::npos) res.etag = v.substr(b, e == std::string::npos ? std::string::npos : e - b + 1);
       }
       freeEasy(h);
     }

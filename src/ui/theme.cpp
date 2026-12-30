@@ -2,8 +2,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
+#include "game/modstream.h"
 #include "ui/icons.h"
 
 namespace gf::theme {
@@ -49,15 +51,217 @@ void applyDarkMode(bool dark) {
   bar = H(0x141922); barFace = H(0x28303e); barText = H(0xe6e9ef); barInk = H(0xe6e9ef);
 }
 
+namespace {
+// Team colors overridden by streamed mod styles (--team-N-ground/line).
+Color teamGroundOverride[9];
+Color teamLineOverride[9];
+bool hasTeamGround[9] = {};
+bool hasTeamLine[9] = {};
+
+std::string hexOf(Color c) {
+  char buf[40];
+  auto byte = [](float v) { return (int)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f); };
+  if (c.a < 0.999f) {
+    snprintf(buf, sizeof(buf), "rgba(%d,%d,%d,%.3f)", byte(c.r), byte(c.g), byte(c.b), (double)c.a);
+  } else {
+    snprintf(buf, sizeof(buf), "#%02x%02x%02x", byte(c.r), byte(c.g), byte(c.b));
+  }
+  return buf;
+}
+} // namespace
+
+void applyModTheme(const GameData& data) {
+  // Base layer first (light palette, or the dark-mode special case), then
+  // every on-mod's streamed :root variables in load order, later sheets win.
+  applyDarkMode(data.isModOn("dark-mode"));
+  for (int i = 0; i < 9; i++) hasTeamGround[i] = hasTeamLine[i] = false;
+
+  auto stringify = [](const ojson& v) -> std::optional<std::string> {
+    if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_number_integer()) return std::to_string(v.get<long long>());
+    if (v.is_number_unsigned()) return std::to_string(v.get<unsigned long long>());
+    if (v.is_number_float()) {
+      double d = v.get<double>();
+      if (std::floor(d) == d && std::abs(d) < 9.0e15) return std::to_string((long long)d);
+      return v.dump();
+    }
+    return std::nullopt;
+  };
+  ModAttrLookup attrs = [&](const std::string& attr) -> std::optional<std::string> {
+    if (attr == "data-layout") return std::string("desktop");
+    // data-<mod>-<setting>: the registry sets these for every setting of
+    // every active mod. Match the longest mod id prefix (ids contain '-').
+    const ModInfo* best = nullptr;
+    std::string bestSetting;
+    for (auto& m : data.mods()) {
+      std::string prefix = "data-" + m.id + "-";
+      if (attr.rfind(prefix, 0) == 0 && (!best || m.id.size() > best->id.size())) {
+        best = &m;
+        bestSetting = attr.substr(prefix.size());
+      }
+    }
+    if (!best) return std::nullopt;
+    const ojson& vals = data.modSettings(best->id);
+    if (vals.is_object() && vals.contains(bestSetting)) return stringify(vals[bestSetting]);
+    for (auto& [name, def] : best->settings) {
+      if (name != bestSetting) continue;
+      if (def.type == ModSettingDef::Type::Bool) return def.boolean ? "true" : "false";
+      if (def.type == ModSettingDef::Type::Number) return std::to_string((long long)def.number);
+      return def.str;
+    }
+    return std::nullopt;
+  };
+
+  std::map<std::string, std::string> props; // --name -> raw value, load order
+  for (auto& style : data.modStyles()) {
+    if (!data.isModOn(style.id)) continue;
+    for (auto& [name, value] : collectRootCustomProperties(style.css, attrs)) props[name] = value;
+  }
+  if (props.empty()) return;
+
+  // var() resolution seeds from the base palette so sheet aliases to tokens
+  // it does not redefine still resolve.
+  struct Token {
+    const char* name;
+    Color* field;
+  };
+  const Token tokens[] = {
+      {"--page", &page}, {"--brand", &brand},        {"--brand-blue", &brandBlue}, {"--mint", &mint},
+      {"--cream", &cream}, {"--input", &input},       {"--olive", &olive},       {"--leaf", &leaf},
+      {"--lavender", &lavender}, {"--rose-whisper", &roseWhisper}, {"--pink", &pink}, {"--red", &red},
+      {"--text", &text}, {"--yellow-whisper", &yellowWhisper}, {"--blue", &blue}, {"--cream-yellow", &creamYellow},
+      {"--tan", &tan},   {"--orange-dark", &orangeDark}, {"--pink-light", &pinkLight}, {"--gray", &gray},
+      {"--chat-green", &chatGreen}, {"--periwinkle", &periwinkle}, {"--blue-light", &blueLight},
+      {"--note-green", &noteGreen}, {"--mint-pale", &mintPale}, {"--yellow-pale", &yellowPale},
+      {"--khaki", &khaki}, {"--slate", &slate},       {"--neutral", &neutral},   {"--violet", &violet},
+      {"--indigo", &indigo}, {"--ink", &ink},         {"--hot-pink", &hotPink},  {"--purple-bright", &purpleBright},
+      {"--rose", &rose}, {"--peach", &peach},         {"--orange", &orange},     {"--olive-bright", &oliveBright},
+      {"--amber-pale", &amberPale}, {"--green", &green}, {"--green-bright", &greenBright},
+      {"--red-dark", &redDark}, {"--red-bright", &redBright}, {"--steel", &steel}, {"--cyan", &cyan},
+      {"--purple", &purple}, {"--coral", &coral},     {"--gold", &gold},         {"--magenta", &magenta},
+      {"--yellow", &yellow}, {"--mint-light", &mintLight}, {"--magenta-pale", &magentaPale},
+      {"--rose-tint", &roseTint}, {"--gold-border", &goldBorder}, {"--dim", &dim},
+  };
+  std::map<std::string, std::string> base;
+  for (auto& t : tokens) base[t.name] = hexOf(*t.field);
+
+  std::function<std::optional<std::string>(const std::string&, int)> resolve =
+      [&](const std::string& value, int depth) -> std::optional<std::string> {
+    if (depth > 16) return std::nullopt;
+    std::string out;
+    size_t i = 0;
+    while (i < value.size()) {
+      size_t at = value.find("var(", i);
+      if (at == std::string::npos) {
+        out += value.substr(i);
+        break;
+      }
+      out += value.substr(i, at - i);
+      int paren = 1;
+      size_t j = at + 4;
+      while (j < value.size() && paren > 0) {
+        if (value[j] == '(') paren++;
+        else if (value[j] == ')') paren--;
+        j++;
+      }
+      if (paren != 0) return std::nullopt;
+      std::string inner = value.substr(at + 4, j - at - 5);
+      std::string name, fallback;
+      int nested = 0;
+      size_t comma = std::string::npos;
+      for (size_t k = 0; k < inner.size(); k++) {
+        if (inner[k] == '(') nested++;
+        else if (inner[k] == ')') nested--;
+        else if (inner[k] == ',' && nested == 0) {
+          comma = k;
+          break;
+        }
+      }
+      if (comma != std::string::npos) {
+        name = inner.substr(0, comma);
+        fallback = inner.substr(comma + 1);
+      } else {
+        name = inner;
+      }
+      // Trim name.
+      size_t b = name.find_first_not_of(" \t");
+      size_t e = name.find_last_not_of(" \t");
+      name = b == std::string::npos ? "" : name.substr(b, e - b + 1);
+      std::optional<std::string> sub;
+      auto pit = props.find(name);
+      if (pit != props.end()) sub = resolve(pit->second, depth + 1);
+      if (!sub) {
+        auto bit = base.find(name);
+        if (bit != base.end()) sub = resolve(bit->second, depth + 1);
+      }
+      if (!sub && !fallback.empty()) sub = resolve(fallback, depth + 1);
+      if (!sub) return std::nullopt;
+      out += *sub;
+      i = j;
+    }
+    return out;
+  };
+
+  for (auto& [name, raw] : props) {
+    auto resolved = resolve(raw, 0);
+    if (!resolved) continue;
+    std::string v = *resolved;
+    size_t b = v.find_first_not_of(" \t\r\n");
+    size_t e = v.find_last_not_of(" \t\r\n");
+    if (b == std::string::npos) continue;
+    v = v.substr(b, e - b + 1);
+    // Multi-token values (fonts, radii lists) are not single colors.
+    if (v.find_first_of(" ,\t") != std::string::npos && v.rfind("rgb(", 0) != 0 && v.rfind("rgba(", 0) != 0) continue;
+    auto color = Color::parse(v);
+    if (!color) continue;
+    if (name.rfind("--team-", 0) == 0) {
+      // --team-<n>-ground / --team-<n>-line
+      std::string rest = name.substr(7);
+      size_t dash = rest.find('-');
+      if (dash != std::string::npos && dash > 0 && dash + 1 < rest.size()) {
+        int n = 0;
+        bool ok = true;
+        for (size_t k = 0; k < dash; k++) {
+          if (!std::isdigit((unsigned char)rest[k])) ok = false;
+          else n = n * 10 + (rest[k] - '0');
+        }
+        std::string kind = rest.substr(dash + 1);
+        if (ok && n >= 0 && n <= 8 && kind == "ground") {
+          teamGroundOverride[n] = *color;
+          hasTeamGround[n] = true;
+          continue;
+        }
+        if (ok && n >= 0 && n <= 8 && kind == "line") {
+          teamLineOverride[n] = *color;
+          hasTeamLine[n] = true;
+          continue;
+        }
+      }
+      continue;
+    }
+    for (auto& t : tokens) {
+      if (name == t.name) {
+        *t.field = *color;
+        break;
+      }
+    }
+  }
+}
+
 Color teamGround(int team) {
+  int t = std::clamp(team, 0, 8);
+  if (hasTeamGround[t]) return teamGroundOverride[t];
   static const uint32_t light[] = {0xeeeeee, 0xccffcc, 0xffcccc, 0xffffcc, 0xccccff, 0xffddbb, 0xbbeeee, 0xffccee, 0xdddddd};
   static const uint32_t dark[] = {0x2a313e, 0x173b2a, 0x48202a, 0x3d3614, 0x262e63, 0x4a2c13, 0x113e47, 0x43214d, 0x20242c};
-  return Color::hex(darkMode ? dark[std::clamp(team, 0, 8)] : light[std::clamp(team, 0, 8)]);
+  return Color::hex(darkMode ? dark[t] : light[t]);
 }
 Color teamLine(int team) {
+  int t = std::clamp(team, 0, 8);
+  if (hasTeamLine[t]) return teamLineOverride[t];
   static const uint32_t light[] = {0xaaaaaa, 0x88bb88, 0xbb8888, 0xaaaa88, 0x8888bb, 0xbb8855, 0x559999, 0xbb66aa, 0x777777};
   static const uint32_t dark[] = {0x98a4b8, 0x55cf8b, 0xf57f8d, 0xe5c751, 0x93a2ff, 0xf5a355, 0x52cbdc, 0xde88ec, 0x7b8698};
-  return Color::hex(darkMode ? dark[std::clamp(team, 0, 8)] : light[std::clamp(team, 0, 8)]);
+  return Color::hex(darkMode ? dark[t] : light[t]);
 }
 
 Color elementColor(const GameData& data, const std::string& element) {

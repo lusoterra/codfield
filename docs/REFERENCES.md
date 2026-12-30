@@ -80,10 +80,13 @@ default on the official server until that lands.
 ## Dogfield mods
 
 - Repository: <https://github.com/God-Field/Dogfield-mods>
-- Community data-only mods for Dogfield servers.
+- Community mods for Dogfield servers.
 - Data mods (cards, modes, rules, texts, colors) are supported through the
-  server's `/mods.json` and room `setup`. Client-code mods (`client.tsx`) are
-  not executed by this native client.
+  server's `/mods.json` and room `setup`, refreshed live on ETag change.
+  Each mod's `style.css` is streamed in the server's `/main.js` bundle and
+  its `:root` variables applied to the native palette; mod images are
+  fetched from the server. Client-code mods (`client.tsx`) are not executed
+  by this native client; the known ones are reimplemented natively instead.
 
 ## Libraries and tools
 

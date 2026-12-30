@@ -31,6 +31,7 @@ add_executable(godfield
   src/net/http.cpp
   src/net/client.cpp
   src/game/catalog.cpp
+  src/game/modstream.cpp
   src/game/snapshot.cpp
   src/game/engine.cpp
   src/audio/audio.cpp

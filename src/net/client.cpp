@@ -550,7 +550,15 @@ void ApiClient::fetchMods(std::function<void(int, const std::string&, const std:
   uint64_t gen = generation_;
   net_->request("GET", url_ + "/mods.json", "", {}, [this, gen, cb](HttpResult res) {
     if (gen != generation_) { cb(0, "", ""); return; }
-    cb((int)res.status, res.body, "");
+    cb((int)res.status, res.body, res.etag);
+  });
+}
+
+void ApiClient::fetchModsVersion(std::function<void(int, const std::string&)> cb) {
+  uint64_t gen = generation_;
+  net_->request("HEAD", url_ + "/mods.json", "", {}, [this, gen, cb](HttpResult res) {
+    if (gen != generation_) { cb(0, ""); return; }
+    cb((int)res.status, res.etag);
   });
 }
 

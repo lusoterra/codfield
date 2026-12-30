@@ -14,6 +14,7 @@ struct HttpResult {
   long status = 0;
   std::string body;
   std::string contentType;
+  std::string etag;
   std::string error;
   bool ok() const { return error.empty() && status >= 200 && status < 300; }
 };

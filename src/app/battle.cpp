@@ -1316,6 +1316,29 @@ Task Battle::dispatchPlayEvent(const BattleEvent& ev) {
       EffectState e; e.kind = "word"; e.word = "safe"; e.side = side; addEffect(e, 1000); playSfx("safe");
       co_await wait(1000);
     }
+  } else if (a.find(':') != std::string::npos) {
+    // A mod event ("<mod>:<name>") with no native handler (the web client's
+    // client.tsx would show it). Show its payload generically: a text field
+    // if the server sent one, else the card it carries, else its name.
+    std::string text;
+    if (ev.data.is_object()) {
+      for (const char* field : {"text", "message", "label", "title"}) {
+        if (ev.data.contains(field) && ev.data[field].is_string() && !ev.data[field].get<std::string>().empty()) {
+          text = ev.data[field].get<std::string>();
+          break;
+        }
+      }
+      if (ev.data.contains("sound") && ev.data["sound"].is_string()) playSfx(ev.data["sound"].get<std::string>());
+    }
+    if (text.empty() && ev.itemModelId > 0) text = app.data.card(ev.itemModelId).name;
+    if (text.empty() && ev.item && ev.item->modelId > 0) text = slotModel(*ev.item).name;
+    if (text.empty()) text = a.substr(a.find(':') + 1);
+    for (size_t pos = text.find("<br>"); pos != std::string::npos; pos = text.find("<br>", pos + 1)) text.replace(pos, 4, "\n");
+    EffectState e;
+    e.kind = "modevent";
+    e.word = text;
+    addEffect(e, 1500);
+    co_await wait(1500);
   } else {
     co_await wait(250);
   }
