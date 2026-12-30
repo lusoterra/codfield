@@ -70,6 +70,7 @@ Config loadConfig() {
   cfg.hasSelectedServer = j.contains("selectedServer") && j["selectedServer"].is_string();
   cfg.language = getStr("language", "");
   cfg.userName = getStr("userName", "");
+  cfg.roomPassword = getStr("roomPassword", "");
   cfg.volume = (int)std::clamp<long long>(getInt("volume", 50), 0, 100);
   cfg.muted = getBool("isMute", false);
   cfg.trainingPlayerCount = (int)getInt("trainingPlayerCount", 0);
@@ -96,6 +97,7 @@ bool saveConfigFile(const Config& cfg) {
   if (cfg.hasSelectedServer) j["selectedServer"] = cfg.selectedServer; else j.erase("selectedServer");
   if (!cfg.language.empty()) j["language"] = cfg.language; else j.erase("language");
   if (!cfg.userName.empty()) j["userName"] = cfg.userName; else j.erase("userName");
+  if (!cfg.roomPassword.empty()) j["roomPassword"] = cfg.roomPassword; else j.erase("roomPassword");
   j["volume"] = cfg.volume;
   if (cfg.muted) j["isMute"] = true; else j.erase("isMute");
   if (cfg.trainingPlayerCount) j["trainingPlayerCount"] = cfg.trainingPlayerCount; else j.erase("trainingPlayerCount");

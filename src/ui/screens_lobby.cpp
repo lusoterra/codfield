@@ -545,4 +545,89 @@ void App::drawDialogRoomMods() {
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
+
+void drawOpenRooms(App& app) {
+  // The open-melee mod's screen: a "New Room" button over the list of
+  // open rooms, refreshed from the server every two seconds. Clicking a
+  // room joins it directly - open rooms have no password to ask for.
+  auto& p = app.p;
+  drawBackdropImage(app, "/images/screens/menu.webp");
+  const float BY = 30;
+  if (app.nowMs - app.lastOpenListMs > 2000) app.fetchOpenRooms();
+  auto modText = [&app](const char* key, const char* fallback) {
+    std::string t = app.data.text("mod:open-melee", key);
+    return t.empty() ? std::string(fallback) : t;
+  };
+  Rect newRoom{(1080 - 460) / 2.0f, BY + 10, 460, 70};
+  p.rect(newRoom.x, newRoom.y, newRoom.w, newRoom.h, theme::mint, 20, 4, theme::brand);
+  p.text(modText("newRoom", "New Room"), newRoom.x + 8, newRoom.y, 44, true, theme::brand, newRoom.h, Align::Center, newRoom.w - 16, true);
+  drawPressOverlay(app, newRoom, 20);
+  if (app.clicked(newRoom)) {
+    app.play("click");
+    std::string def = app.data.fmt(modText("room", "{{name}}'s room"), "name", app.config.userName);
+    // The web form caps the name at 20 characters.
+    auto chars = splitUtf8(def);
+    if ((int)chars.size() > 20) chars.resize(20);
+    def.clear();
+    for (auto& c : chars) def += c;
+    app.openRoomNameInput = def;
+    app.openDialog(Dialog::OpenRoomName);
+    return;
+  }
+  float listY = BY + 100, listH = 660 - 100;
+  float wheel = app.wheelDelta;
+  app.wheelDelta = 0;
+  float contentH = (float)app.openRooms.size() * 80.0f;
+  app.openRoomsScroll = std::clamp(app.openRoomsScroll - wheel * 60.0f, 0.0f, std::max(0.0f, contentH - listH));
+  p.pushClip(0, listY, 1080, listH);
+  float rowX = (1080 - 560) / 2.0f;
+  float y = listY + 10 - app.openRoomsScroll;
+  for (auto& room : app.openRooms) {
+    Rect row{rowX, y, 560, 70};
+    bool closed = room.state == "closed";
+    p.rect(row.x, row.y, row.w, row.h, theme::brand, 10);
+    // Status badge (top-left), name plate spanning the rest of the top row.
+    Color badgeBg = room.state == "waiting" ? theme::yellowWhisper : closed ? theme::neutral : theme::roseWhisper;
+    Color badgeFg = room.state == "waiting" ? Color::hex(0xcc9944) : closed ? theme::gray : theme::pink;
+    Rect badge{row.x + 5, row.y + 5, 156, 28};
+    p.rect(badge.x, badge.y, badge.w, badge.h, badgeBg, 6, 1, badgeFg);
+    p.text(modText(room.state.c_str(), room.state.c_str()), badge.x + 6, badge.y, 19, true, badgeFg, badge.h, Align::Center, badge.w - 12, true);
+    Rect namePlate{row.x + 167, row.y + 4, row.w - 167 - 4, 30};
+    p.rect(namePlate.x, namePlate.y, namePlate.w, namePlate.h, theme::mint, 6);
+    p.text(room.name, namePlate.x + 8, namePlate.y, 23, true, theme::brand, namePlate.h, Align::Left, namePlate.w - 16, true);
+    // Bottom row: player team squares on the left, G.F. pill in the middle,
+    // prophet count on the right.
+    float px2 = row.x + 8;
+    for (auto& pl : room.players) {
+      float alpha = pl.second ? 0.45f : 1.0f;
+      p.rect(px2, row.y + 40, 28, 28, theme::teamGround(pl.first).withAlpha(alpha), 6, 1, theme::teamLine(pl.first).withAlpha(alpha));
+      px2 += 32;
+    }
+    int empties = std::max(0, std::min(8, room.places - (int)room.players.size()));
+    for (int i = 0; i < empties; i++) {
+      p.rect(px2 + 11, row.y + 51, 6, 6, theme::mint.withAlpha(0.7f), 3);
+      px2 += 14;
+    }
+    std::string gf = "G.F. " + std::to_string(room.gf) + (room.hasLimit ? "/" + std::to_string(room.limit) : "");
+    float gfW = room.hasLimit ? 140.0f : 104.0f;
+    Rect pill{row.x + 167 + (270 - gfW) / 2, row.y + 42, gfW, 24};
+    p.rect(pill.x, pill.y, pill.w, pill.h, theme::mint, 12);
+    p.text(gf, pill.x + 4, pill.y, 19, true, theme::orangeDark, pill.h, Align::Center, pill.w - 8, true);
+    std::string users = app.fmt(app.data.text("menu", "userCount"), "count", std::to_string(room.users));
+    p.text(users, row.x + row.w - 180, row.y + 40, 20, false, theme::mint, 28, Align::Right, 172, true);
+    if (!closed) drawPressOverlay(app, row, 10);
+    if (!closed && app.clicked(row)) {
+      app.play("click");
+      app.enterRoom("open-melee", room.id);
+      return;
+    }
+    y += 80;
+  }
+  if (app.openRoomsLoaded && app.openRooms.empty()) {
+    p.text(modText("none", "No rooms yet"), (1080 - 560) / 2.0f, listY + 120, 30, true, theme::brand, 40, Align::Center, 560, true);
+  }
+  p.popClip();
+}
+
 } // namespace gf
+

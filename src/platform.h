@@ -21,6 +21,7 @@ struct Config {
   bool hasSelectedServer = false; // user explicitly picked a server at least once
   std::string language; // empty = automatic (environment)
   std::string userName;
+  std::string roomPassword; // last Hidden Melee password, prefilled like the web client
   int volume = 50;
   bool muted = false;
   int trainingPlayerCount = 0;    // 0 = not set (use rule minimum)

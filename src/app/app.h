@@ -19,7 +19,7 @@
 
 namespace gf {
 
-enum class Screen { Home, Menu, Training, Battle, Settings, Lobby, Duel, Queue };
+enum class Screen { Home, Menu, Training, Battle, Settings, Lobby, Duel, Queue, OpenRooms };
 
 enum class Dialog {
   None,
@@ -34,6 +34,7 @@ enum class Dialog {
   PrivateRoom,
   RoomMods,
   KickUser,
+  OpenRoomName,
 };
 
 struct LaunchOptions {
@@ -169,9 +170,21 @@ class App {
   double queueStartMs = 0;
   // Lobby dialog state.
   std::string pendingPrivateMode;
-  std::string privateCodeInput;
   std::string privatePasswordInput;
-  std::string pendingJoinPassword;
+  // Open Melee room-list state (the mod's screen in the web client).
+  struct OpenRoomInfo {
+    std::string id, name, state;
+    int users = 0, gf = 0;
+    bool hasLimit = false;
+    int limit = 0;
+    std::vector<std::pair<int, bool>> players; // (team, dead)
+    int places = 0;
+  };
+  std::vector<OpenRoomInfo> openRooms;
+  bool openRoomsLoaded = false;
+  double lastOpenListMs = -1e18;
+  float openRoomsScroll = 0;
+  std::string openRoomNameInput;
   bool tiebreakForLobby = false;
   std::string kickUserId, kickUserName;
   std::vector<std::string> roomModsOn;
@@ -277,6 +290,7 @@ class App {
   bool sendChat();
   void fetchDuelRecord();
   void loadRanking();
+  void fetchOpenRooms();
 
   // Drawing.
   void draw();
@@ -290,6 +304,7 @@ class App {
   void drawDialogDeleteAccount();
   void drawDialogImportAccount();
   void drawDialogPrivateRoom();
+  void drawDialogOpenRoom();
   void drawDialogRoomMods();
   void drawDialogKickUser();
   void drawChatOverlays();
@@ -309,6 +324,7 @@ void drawReplaysPage(App& app);
 void drawLobby(App& app);
 void drawDuel(App& app);
 void drawQueue(App& app);
+void drawOpenRooms(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

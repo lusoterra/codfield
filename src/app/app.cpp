@@ -398,6 +398,7 @@ void App::goBack() {
   }
   if (screen == Screen::Training) { leaveRoom(); return; }
   if (screen == Screen::Settings) { toggleSettings(); return; }
+  if (screen == Screen::OpenRooms || screen == Screen::Duel) { screen = Screen::Menu; return; }
   if (screen == Screen::Menu) { screen = Screen::Home; return; }
 }
 
@@ -664,10 +665,25 @@ void App::chooseModeCard(const std::string& modeKey) {
     fetchDuelRecord();
     return;
   }
+  // Open Melee has its own screen in the web client (the mod's room list):
+  // it is open by design, so there is no password prompt - players pick a
+  // listed room or create one by name. Creating sends the room name as the
+  // private-base password, which is what makes the room findable by name.
+  if (modeKey == "open-melee") {
+    screen = Screen::OpenRooms;
+    openRooms.clear();
+    openRoomsLoaded = false;
+    openRoomsScroll = 0;
+    fetchOpenRooms();
+    return;
+  }
   if (m->index == 1) {
+    // Hidden Melee (and other private-based modes without their own screen):
+    // the web client asks for a password and requires a non-empty one; the
+    // same password re-enters the room it created, which is how friends
+    // join. The password is remembered and prefilled, like the web client.
     pendingPrivateMode = modeKey;
-    privateCodeInput.clear();
-    privatePasswordInput.clear();
+    privatePasswordInput = config.roomPassword;
     openDialog(Dialog::PrivateRoom);
     return;
   }
@@ -912,6 +928,56 @@ bool App::sendChat() {
   return true;
 }
 
+void App::fetchOpenRooms() {
+  lastOpenListMs = nowMs;
+  ojson payload = ojson::object();
+  payload["data"] = nullptr;
+  api.callFunction("open-melee:list", payload, [this](bool ok, const ojson& res, const std::string&) {
+    openRoomsLoaded = ok;
+    openRooms.clear();
+    if (!ok || !res.is_object()) return;
+    const ojson* rooms = nullptr;
+    if (res.contains("rooms") && res["rooms"].is_array()) rooms = &res["rooms"];
+    else if (res.contains("data") && res["data"].is_object() && res["data"].contains("rooms") && res["data"]["rooms"].is_array()) rooms = &res["data"]["rooms"];
+    if (!rooms) return;
+    auto geti = [](const ojson& j, const char* k, int def) {
+      if (!j.is_object() || !j.contains(k)) return def;
+      const ojson& v = j[k];
+      if (v.is_number_integer()) return (int)v.get<long long>();
+      if (v.is_number_unsigned()) return (int)v.get<unsigned long long>();
+      if (v.is_number_float()) {
+        double d = v.get<double>();
+        if (std::isfinite(d) && std::floor(d) == d && std::fabs(d) < 1e9) return (int)d;
+      }
+      return def;
+    };
+    auto gets = [](const ojson& j, const char* k) {
+      return (j.is_object() && j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : std::string();
+    };
+    for (auto& r : *rooms) {
+      if (!r.is_object()) continue;
+      OpenRoomInfo info;
+      info.id = gets(r, "id");
+      if (info.id.empty()) continue;
+      info.name = gets(r, "name");
+      info.state = gets(r, "state");
+      if (info.state.empty()) info.state = "waiting";
+      info.users = geti(r, "users", 0);
+      info.gf = geti(r, "gf", 0);
+      if (r.contains("limit") && !r["limit"].is_null()) { info.hasLimit = true; info.limit = geti(r, "limit", 0); }
+      info.places = geti(r, "places", 0);
+      if (r.contains("players") && r["players"].is_array()) {
+        for (auto& pl : r["players"]) {
+          int team = geti(pl, "team", 0);
+          bool dead = pl.is_object() && pl.contains("dead") && pl["dead"].is_boolean() && pl["dead"].get<bool>();
+          info.players.push_back({team, dead});
+        }
+      }
+      openRooms.push_back(std::move(info));
+    }
+  });
+}
+
 void App::fetchDuelRecord() {
   if (duelMode.empty()) return;
   ojson payload = ojson::object();
@@ -1020,7 +1086,6 @@ void App::onRoomSnapshot(const ojson& doc) {
       p["mode"] = roomMode;
       p["roomId"] = roomId;
       p["userName"] = config.userName;
-      if (!pendingJoinPassword.empty()) p["password"] = pendingJoinPassword;
       api.callFunction("join-room", p, [this](bool ok, const ojson&, const std::string& err) {
         joiningRoom = false;
         if (!ok) showToast(data.nativeText("app.joinRoomFailed") + err, 4.0);
@@ -1030,7 +1095,6 @@ void App::onRoomSnapshot(const ojson& doc) {
   }
   roomMember = true;
   joiningRoom = false;
-  pendingJoinPassword.clear();
 
   if (roomState.game) {
     const GameState& g = *roomState.game;
@@ -1309,26 +1373,29 @@ void App::drawDialogKickUser() {
 }
 
 void App::drawDialogPrivateRoom() {
-  float w = 640, h = 430;
+  // The web client's password form for Hidden Melee: one password field
+  // and a submit button. The password is required (an empty one does
+  // nothing), remembered in the config, and creating with a password
+  // that already has a room re-enters that room - that is how friends
+  // join a hidden (unlisted) room.
+  float w = 480, h = 300;
   float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
-  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
-  p.text(data.nativeText("lobby.room"), x, y + 14, 40, true, theme::brand, 54, Align::Center, w);
-  p.text(data.nativeText("lobby.codePh"), x + 30, y + 82, 22, true, theme::olive, 30);
-  Rect codeF{x + 30, y + 112, w - 60, 40};
-  textField(*this, "priv.code", codeF, privateCodeInput, 64, 22, theme::input, theme::olive, false, false,
-            data.nativeText("lobby.codePh"));
-  p.text(data.text("menu", "roomPassword"), x + 30, y + 166, 22, true, theme::olive, 30);
-  Rect passF{x + 30, y + 196, w - 60, 40};
+  p.rect(x, y, w, h, theme::mint, 20);
+  p.text(data.text("menu", "roomPassword"), x + 30, y + 34, 24, true, theme::olive, 30);
+  Rect passF{x + 30, y + 74, w - 60, 40};
   textField(*this, "priv.pass", passF, privatePasswordInput, 20, 22, theme::input, theme::olive, false, false,
             data.text("menu", "roomPassword"));
   std::string mode = pendingPrivateMode;
-  auto doCreate = [this, mode]() {
+  auto doSubmit = [this, mode]() {
+    std::string pw = trim(privatePasswordInput);
+    config.roomPassword = pw;
+    saveConfig();
+    if (pw.empty()) return; // the web form refuses an empty password
     closeDialog();
     ojson payload = ojson::object();
     payload["mode"] = mode;
     payload["userName"] = config.userName;
-    std::string pw = trim(privatePasswordInput);
-    if (!pw.empty()) payload["password"] = pw;
+    payload["password"] = pw;
     api.callFunction("create-room", payload, [this, mode](bool ok, const ojson& res, const std::string& err) {
       if (!ok) { showToast(data.nativeText("app.createRoomFailed") + err, 4.0); return; }
       std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
@@ -1336,33 +1403,59 @@ void App::drawDialogPrivateRoom() {
       enterRoom(mode, rid);
     });
   };
-  auto doJoin = [this, mode]() {
-    std::string code = trim(privateCodeInput);
-    if (code.empty()) return;
-    pendingJoinPassword = trim(privatePasswordInput);
-    closeDialog();
-    enterRoom(mode, code);
+  if (activeFieldId == "priv.pass") activeSubmit = [doSubmit]() { doSubmit(); };
+  Rect submit{x + 20, y + 170, w - 40, 76};
+  p.rect(submit.x, submit.y, submit.w, submit.h, theme::brandBlue, 10, 2, theme::brand);
+  p.text(data.text("menu", "setRoomPassword"), submit.x, submit.y, 30, true, theme::mint, submit.h, Align::Center, submit.w, true);
+  drawPressOverlay(*this, submit, 10);
+  if (clicked(submit)) { play("click"); doSubmit(); return; }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
+void App::drawDialogOpenRoom() {
+  // The open-melee mod's new-room form: a room name (defaulting to
+  // "<name>'s room", 20 characters max). The name doubles as the room's
+  // password on the server, de-duplicated against the listed rooms so
+  // every open room stays findable by its name.
+  auto modText = [this](const char* key, const char* fallback) {
+    std::string t = data.text("mod:open-melee", key);
+    return t.empty() ? std::string(fallback) : t;
   };
-  if (activeFieldId == "priv.code") {
-    activeSubmit = [doJoin]() { doJoin(); };
-  } else if (activeFieldId == "priv.pass") {
-    activeSubmit = [doCreate]() { doCreate(); };
-  }
-  Rect create{x + 30, y + 262, 200, 54};
-  p.rect(create.x, create.y, create.w, create.h, theme::brandBlue, 10);
-  p.text(data.nativeText("lobby.create"), create.x, create.y, 26, true, theme::mint, create.h, Align::Center, create.w, true);
-  drawPressOverlay(*this, create, 10);
-  if (clicked(create)) { play("click"); doCreate(); return; }
-  Rect join{x + 250, y + 262, 200, 54};
-  p.rect(join.x, join.y, join.w, join.h, theme::brandBlue, 10);
-  p.text(data.nativeText("lobby.join"), join.x, join.y, 26, true, theme::mint, join.h, Align::Center, join.w, true);
-  drawPressOverlay(*this, join, 10);
-  if (clicked(join)) { play("click"); doJoin(); return; }
-  Rect close{x + w / 2 - 70, y + h - 46, 140, 32};
-  p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
-  p.text(data.nativeText("server.close"), close.x, close.y, 22, true, theme::mint, 32, Align::Center, close.w);
-  drawPressOverlay(*this, close, 8);
-  if (clicked(close)) { play("click"); closeDialog(); return; }
+  float w = 480, h = 300;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::mint, 20);
+  p.text(modText("roomName", "Room Name"), x + 30, y + 34, 24, true, theme::olive, 30);
+  Rect nameF{x + 30, y + 74, w - 60, 40};
+  textField(*this, "openroom.name", nameF, openRoomNameInput, 20, 22, theme::input, theme::olive, false, false,
+            modText("roomName", "Room Name"));
+  auto doSubmit = [this]() {
+    std::string name = trim(openRoomNameInput);
+    if (name.empty()) return;
+    for (int suffix = 2;; suffix++) {
+      bool taken = false;
+      for (auto& r : openRooms) if (r.name == name) { taken = true; break; }
+      if (!taken) break;
+      name = trim(openRoomNameInput) + " " + std::to_string(suffix);
+    }
+    closeDialog();
+    ojson payload = ojson::object();
+    payload["mode"] = "open-melee";
+    payload["userName"] = config.userName;
+    payload["password"] = name;
+    api.callFunction("create-room", payload, [this](bool ok, const ojson& res, const std::string& err) {
+      if (!ok) { showToast(data.nativeText("app.createRoomFailed") + err, 4.0); return; }
+      std::string rid = res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
+      if (rid.empty()) { showToast(data.nativeText("app.noRoomId"), 3.0); return; }
+      enterRoom("open-melee", rid);
+    });
+  };
+  if (activeFieldId == "openroom.name") activeSubmit = [doSubmit]() { doSubmit(); };
+  Rect submit{x + 20, y + 170, w - 40, 76};
+  p.rect(submit.x, submit.y, submit.w, submit.h, theme::brandBlue, 10, 2, theme::brand);
+  p.text(modText("create", "Create"), submit.x, submit.y, 30, true, theme::mint, submit.h, Align::Center, submit.w, true);
+  drawPressOverlay(*this, submit, 10);
+  if (clicked(submit)) { play("click"); doSubmit(); return; }
   Rect panel{x, y, w, h};
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
@@ -1467,6 +1560,7 @@ void App::drawDialogs() {
     case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
     case Dialog::ImportAccount: drawDialogImportAccount(); break;
     case Dialog::PrivateRoom: drawDialogPrivateRoom(); break;
+    case Dialog::OpenRoomName: drawDialogOpenRoom(); break;
     case Dialog::RoomMods: drawDialogRoomMods(); break;
     case Dialog::KickUser: drawDialogKickUser(); break;
     case Dialog::Servers: drawDialogServers(); break;
@@ -1520,6 +1614,7 @@ void App::drawTopBar() {
   else if (bibleOpen) title = data.text("reference", "reference");
   else if (screen == Screen::Settings) title = data.text("settings", "settings");
   else if (screen == Screen::Duel) title = data.modeName(duelMode);
+  else if (screen == Screen::OpenRooms) title = data.modeName("open-melee");
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle || screen == Screen::Lobby || screen == Screen::Queue)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
   // Doom counter (G.F.) shown during a battle.
@@ -1689,6 +1784,7 @@ void App::draw() {
       case Screen::Lobby: drawLobby(*this); break;
       case Screen::Duel: drawDuel(*this); break;
       case Screen::Queue: drawQueue(*this); break;
+      case Screen::OpenRooms: drawOpenRooms(*this); break;
     }
   }
   p.popClip();
