@@ -1034,6 +1034,24 @@ static void drawCommandUi(App& app, Battle& b) {
       if (app.clicked(rr)) app.resetGame();
     }
   }
+  // Streamed mods' view additions after the command view (e.g. storm's
+  // Call button, which checks the mode and attack phase itself).
+  if (app.modRuntime) {
+    ojson battle = ojson::object();
+    ojson command = ojson::object();
+    ojson phase = ojson::object();
+    phase["value"] = b.phase == BattlePhase::Attack    ? "attack"
+                     : b.phase == BattlePhase::Defense ? "defense"
+                     : b.phase == BattlePhase::Purchase
+                         ? "purchase"
+                         : "";
+    command["phase"] = phase;
+    battle["command"] = command;
+    ojson props = ojson::object();
+    props["battle"] = battle;
+    ModVNode added = app.modRuntime->renderAdded("CommandView", props.dump());
+    if (!added.type.empty()) drawModVNode(app, added, HALF - 110, BY + 408, 220, 24);
+  }
   (void)t;
 }
 

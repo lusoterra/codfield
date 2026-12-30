@@ -87,10 +87,11 @@ default on the official server until that lands.
   its `:root` variables applied to the native palette; mod images are
   fetched from the server. Client-code mods (`client.tsx`) are extracted
   from that bundle and executed in an embedded SpiderMonkey against a
-  native implementation of the web `mods/api` surface (Bible pages, battle
-  event handlers and sound overrides work this way; screen/view/button
-  wiring is in progress). The known interface mods also have native
-  reimplementations.
+  native implementation of the web `mods/api` surface (screens, Bible
+  pages, battle event handlers, room/bar buttons, `after` view additions,
+  dialogs and sound overrides work this way; `wrap` replacements are not
+  wired yet). The known interface mods also have native reimplementations
+  as fallback when no bundle is available.
 
 ## Libraries and tools
 

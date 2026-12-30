@@ -11,6 +11,7 @@
 #include "config.h"
 #include "game/engine.h"
 #include "ui/icons.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 #include "util.h"
 
@@ -363,6 +364,16 @@ bool App::clicked(const Rect& r) const {
 }
 bool App::takeClick(const Rect& r) { return clicked(r); }
 
+void App::openModScreen(const std::string& modId, const std::string& screenName, const std::string& propsJson) {
+    if (screen != Screen::ModScreen) modScreenReturn = screen;
+    pendingModScreenId = modId;
+    pendingModScreen = screenName;
+    pendingModScreenProps = propsJson;
+    pageScroll = 0;
+    pageScrollMax = 0;
+    screen = Screen::ModScreen;
+}
+
 void App::openDialog(Dialog d) {
   // A dialog and the Bible must never be open at once (dialogs are not
   // drawn under the Bible, which left stale dialog/input state behind).
@@ -371,6 +382,7 @@ void App::openDialog(Dialog d) {
   dialogJustOpened = true;
 }
 void App::closeDialog() {
+  if (dialog == Dialog::ModContent && getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods: closeDialog (mod content)\n");
   dialog = Dialog::None;
   activeFieldId.clear();
   activeBuffer = nullptr;
@@ -378,7 +390,8 @@ void App::closeDialog() {
 }
 
 bool App::canGoBack() const {
-  return replayActive || replayOpen || privacyOpen || creditsOpen || bibleOpen || !config.userName.empty() || dialog != Dialog::None || screen == Screen::Settings;
+  return replayActive || replayOpen || privacyOpen || creditsOpen || bibleOpen || !config.userName.empty() || dialog != Dialog::None ||
+         screen == Screen::Settings || screen == Screen::ModScreen;
 }
 
 void App::goBack() {
@@ -398,6 +411,7 @@ void App::goBack() {
   }
   if (screen == Screen::Training) { leaveRoom(); return; }
   if (screen == Screen::Settings) { toggleSettings(); return; }
+  if (screen == Screen::ModScreen) { screen = modScreenReturn; return; }
   if (screen == Screen::OpenRooms || screen == Screen::Duel) { screen = Screen::Menu; return; }
   if (screen == Screen::Menu) { screen = Screen::Home; return; }
 }
@@ -537,6 +551,8 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   bundleFetchInFlight = false;
   data.setModBundle("");
   images.clearRemote();
+  for (auto& [subId, watchId] : modSubWatches) api.unwatch(watchId);
+  modSubWatches.clear();
   // Mod images stream from the server that hosts the mods (callbacks land
   // on the main thread via Network::drain, like all texture creation).
   if (server.official) {
@@ -687,6 +703,17 @@ void App::fetchModBundle() {
                                   : screen == Screen::Battle ? "battle"
                                                                : "room";
             j["userName"] = config.userName;
+            j["userId"] = api.identity().uid;
+            {
+                std::string mkey = screen == Screen::ModScreen && !pendingModScreen.empty() ? pendingModScreen
+                                   : roomMode.empty()                        ? data.currentMode()
+                                                                             : roomMode;
+                ojson modeObj = ojson::object();
+                modeObj["key"] = mkey;
+                const ModeInfo* mm = data.mode(mkey);
+                modeObj["index"] = mm ? mm->index : 0;
+                j["mode"] = modeObj;
+            }
             ojson users = ojson::array();
             for (auto& u : roomState.users) {
                 ojson e = ojson::object();
@@ -710,54 +737,122 @@ void App::fetchModBundle() {
             ojson chatWrap = ojson::object();
             chatWrap["value"] = chat;
             j["chat"] = chatWrap;
-            ojson battleValue = ojson::object();
-            battleValue["command"] = ojson::object();
-            battleValue["command"]["value"] = nullptr;
-            battleValue["self"] = nullptr;
-            ojson shown = ojson::object();
-            shown["value"] = nullptr;
-            battleValue["shown"] = shown;
-            ojson fighters = ojson::object();
-            fighters["all"] = ojson::array();
-            fighters["alive"] = ojson::array();
-            battleValue["fighters"] = fighters;
+            ojson modsWrap = ojson::object();
+            modsWrap["value"] = roomModsDoc.is_object() ? roomModsDoc : ojson::object();
+            j["mods"] = modsWrap;
             ojson battleWrap = ojson::object();
-            battleWrap["value"] = battleValue;
+            if (!battle) {
+                // No battle yet: mods check room.battle.value for null
+                // (e.g. the starting-cards picker closes when a battle starts).
+                battleWrap["value"] = nullptr;
+            } else {
+                ojson battleValue = ojson::object();
+                battleValue["command"] = ojson::object();
+                battleValue["command"]["value"] = nullptr;
+                battleValue["self"] = nullptr;
+                ojson shown = ojson::object();
+                shown["value"] = nullptr;
+                battleValue["shown"] = shown;
+                ojson fighters = ojson::object();
+                fighters["all"] = ojson::array();
+                fighters["alive"] = ojson::array();
+                battleValue["fighters"] = fighters;
+                battleWrap["value"] = battleValue;
+            }
             j["battle"] = battleWrap;
             return j.dump();
         };
         host.modeJson = [this]() {
             ojson j = ojson::object();
-            std::string key = roomMode.empty() ? data.currentMode() : roomMode;
+            std::string key = screen == Screen::ModScreen && !pendingModScreen.empty() ? pendingModScreen
+                            : roomMode.empty()                        ? data.currentMode()
+                                                                      : roomMode;
             j["key"] = key;
             const ModeInfo* m = data.mode(key);
             j["index"] = m ? m->index : 0;
             return j.dump();
         };
         host.openScreen = [this](const std::string& id, const std::string& screen, const std::string& propsJson) {
-            pendingModScreenId = id;
-            pendingModScreen = screen;
-            pendingModScreenProps = propsJson;
-            fprintf(stderr, "mods: [%s] open(%s) requested (screen wiring pending)\n", id.c_str(), screen.c_str());
+            openModScreen(id, screen, propsJson);
+        };
+        host.openDialog = [this](int dialogId, const std::string& label) {
+            if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods: openDialog %d (%s)\n", dialogId, label.c_str());
+            modDialogId = dialogId;
+            modDialogLabel = label;
+            pageScroll = 0;
+            pageScrollMax = 0;
+            openDialog(Dialog::ModContent);
+        };
+        host.catalogVersion = [this]() { return (long long)data.themeVersion(); };
+        host.catalogJson = [this]() {
+            uint64_t v = data.themeVersion();
+            if (v != modCatalogCachedVersion) {
+                modCatalogCachedVersion = v;
+                ojson arr = ojson::array();
+                for (auto& c : data.cards()) {
+                    ojson e = ojson::object();
+                    e["id"] = c.id;
+                    e["key"] = c.key;
+                    e["name"] = c.name;
+                    e["category"] = c.shownCategory();
+                    e["giftRate"] = c.giftRate;
+                    e["imagePath"] = data.itemImagePath(c);
+                    arr.push_back(e);
+                }
+                modCatalogJson = arr.dump();
+            }
+            return modCatalogJson;
+        };
+        host.gameText = [this](const std::string& group, const std::string& key) -> std::optional<std::string> {
+            std::string t = data.text(group, key);
+            if (t.empty()) return std::nullopt;
+            return t;
+        };
+        host.scheduleTimer = [this](int timerId, int ms) {
+            modTimers.push_back({frameNow + (uint64_t)std::max(0, ms), timerId});
+        };
+        host.subscribe = [this](int subId, const std::string& path) {
+            if (modSubWatches.count(subId)) return;
+            int watchId = api.watchDoc(path, [this, subId](const ojson& doc) {
+                if (modRuntime) modRuntime->deliverSubscription(subId, doc.is_object() ? doc.dump() : "{}");
+            });
+            modSubWatches[subId] = watchId;
+        };
+        host.unsubscribe = [this](int subId) {
+            auto it = modSubWatches.find(subId);
+            if (it != modSubWatches.end()) {
+                api.unwatch(it->second);
+                modSubWatches.erase(it);
+            }
+        };
+        host.cancelTimer = [this](int timerId) {
+            modTimers.erase(std::remove_if(modTimers.begin(), modTimers.end(), [timerId](const std::pair<uint64_t, int>& e) { return e.second == timerId; }),
+                            modTimers.end());
         };
         host.closeDialog = [this]() { closeDialog(); };
-        host.createRoom = [this](const std::string& modeKey, const std::string& password) {
+        host.createRoom = [this](const std::string& modeKey, const std::string& password, int ticket) {
+            auto finish = [this, ticket]() {
+                if (modRuntime) modRuntime->resolveTicket(ticket, "{}");
+            };
             if (password.empty()) {
                 chooseModeCard(modeKey);
+                finish();
                 return;
             }
             ojson payload = ojson::object();
             payload["mode"] = modeKey;
             payload["userName"] = config.userName;
             payload["password"] = password;
-            api.callFunction("create-room", payload, [this, modeKey](bool ok, const ojson& res, const std::string& err) {
+            api.callFunction("create-room", payload, [this, modeKey, finish](bool ok, const ojson& res, const std::string& err) {
                 if (!ok) {
                     showToast(data.nativeText("app.createRoomFailed") + err, 4.0);
+                    finish();
                     return;
                 }
                 std::string rid =
                     res.is_object() && res.contains("roomId") && res["roomId"].is_string() ? res["roomId"].get<std::string>() : "";
                 if (!rid.empty()) enterRoom(modeKey, rid);
+                finish();
             });
         };
         host.openMode = [this](const std::string& modeKey, const std::string& roomId_) {
@@ -916,6 +1011,16 @@ void App::chooseModeCard(const std::string& modeKey) {
     else showToast(data.nativeText("app.connecting"), 2.0);
     return;
   }
+  // A streamed client mod's screen for this mode wins, like the web
+  // client's modWithScreen (the mod must be on in the mode's setup).
+  if (modRuntime) {
+    for (auto& mod : data.mods()) {
+      if (modRuntime->hasScreen(mod.id, modeKey) && data.isModOn(mod.id, data.setupForMode(modeKey))) {
+        openModScreen(mod.id, modeKey, "{}");
+        return;
+      }
+    }
+  }
   // Queue modes (Royal Duel and mod queues) open their start page first;
   // private rooms ask for a password / room code before creating or joining.
   if (m->isQueue()) {
@@ -963,6 +1068,8 @@ void App::chooseModeCard(const std::string& modeKey) {
 }
 
 void App::enterRoom(const std::string& mode, const std::string& id) {
+  if (dialog == Dialog::ModContent) closeDialog();
+  roomModsDoc = ojson::object();
   trainingModsApplied = false;
   roomMode = mode;
   roomId = id;
@@ -1010,6 +1117,7 @@ void App::sendRoomAction(const std::string& action, const ojson& payload, bool a
 }
 
 void App::leaveRoom() {
+  std::string leftMode = roomMode;
   if (roomId.empty()) { screen = Screen::Menu; return; }
   if (roomMember && !roomMode.empty()) {
     ojson p = ojson::object();
@@ -1031,6 +1139,16 @@ void App::leaveRoom() {
   lastSetupDump.clear();
   data.enterSetup("training", std::nullopt);
   screen = Screen::Menu;
+  // Leaving a room of a mode with a streamed screen returns to that
+  // screen, like the web client's navigation.
+  if (modRuntime && !leftMode.empty()) {
+    for (auto& mod : data.mods()) {
+      if (modRuntime->hasScreen(mod.id, leftMode) && data.isModOn(mod.id, data.setupForMode(leftMode))) {
+        openModScreen(mod.id, leftMode, "{}");
+        break;
+      }
+    }
+  }
 }
 
 void App::startTraining() {
@@ -1302,6 +1420,14 @@ void App::onRoomSnapshot(const ojson& doc) {
     return;
   }
   roomRecoverAttempts = 0;
+  if (doc.contains("mods") && doc["mods"].is_object()) {
+    roomModsDoc = doc["mods"];
+    if (getenv("GODFIELD_DEBUG_MODVIEWS")) {
+      std::string keys;
+      for (auto it = roomModsDoc.begin(); it != roomModsDoc.end(); ++it) keys += (keys.empty() ? "" : ",") + it.key();
+      fprintf(stderr, "mods: room doc mods keys: %s\n", keys.c_str());
+    }
+  }
   // Setup (mods and rules) can change between battles.
   std::string dump = doc.contains("setup") ? doc["setup"].dump() : "";
   if (doc.contains("setup") && doc["setup"].is_object()) {
@@ -1840,6 +1966,7 @@ void App::drawDialogs() {
     case Dialog::PrivateRoom: drawDialogPrivateRoom(); break;
     case Dialog::OpenRoomName: drawDialogOpenRoom(); break;
     case Dialog::RoomMods: drawDialogRoomMods(); break;
+    case Dialog::ModContent: drawDialogModContent(); break;
     case Dialog::KickUser: drawDialogKickUser(); break;
     case Dialog::Servers: drawDialogServers(); break;
     case Dialog::Language: drawDialogLanguage(); break;
@@ -1893,6 +2020,11 @@ void App::drawTopBar() {
   else if (screen == Screen::Settings) title = data.text("settings", "settings");
   else if (screen == Screen::Duel) title = data.modeName(duelMode);
   else if (screen == Screen::OpenRooms) title = data.modeName("open-melee");
+  else if (screen == Screen::ModScreen) {
+    title = data.modText(pendingModScreenId, pendingModScreen);
+    if (title.empty()) title = data.modeName(pendingModScreen);
+    if (title.empty()) title = pendingModScreen;
+  }
   else if (!roomMode.empty() && (screen == Screen::Training || screen == Screen::Battle || screen == Screen::Lobby || screen == Screen::Queue)) title = data.modeName(roomMode);
   if (!title.empty()) p.text(title, titleX, 4, 22, true, theme::mint, 24, Align::Left, 330, true);
   // Doom counter (G.F.) shown during a battle.
@@ -1907,6 +2039,16 @@ void App::drawTopBar() {
     float tx = x + (w - tw) * 0.5f;
     p.text(head, tx, 1, 20, true, theme::orangeDark, 24, Align::Left, 0);
     p.text(rest, tx + p.measure(head, 20, true), 1, 20, true, theme::pinkLight, 24, Align::Left, 0);
+  }
+  // Streamed mods' bar buttons, left of the Reference button.
+  if (modRuntime && !bibleOpen) {
+    auto buttons = modRuntime->renderButtons("barButtons");
+    float bx = 880 - 118.0f * (float)buttons.size();
+    for (auto& node : buttons) {
+      if (bx < 460) break;
+      drawModVNode(*this, node, bx, 0, 110, 20);
+      bx += 118;
+    }
   }
   // Reference button on the right.
   Rect rb{880, 0, 200, 30};
@@ -2019,6 +2161,18 @@ static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float&
 
 void App::draw() {
   images.frameTick();
+  if (modRuntime) {
+    std::vector<int> due;
+    for (size_t i = 0; i < modTimers.size();) {
+      if (modTimers[i].first <= frameNow) {
+        due.push_back(modTimers[i].second);
+        modTimers.erase(modTimers.begin() + (long)i);
+      } else {
+        i++;
+      }
+    }
+    for (int id : due) modRuntime->fireTimer(id);
+  }
   if (!vk.beginFrame(theme::page)) {
     // A failed frame must still consume this frame's transient input, or a
     // held Backspace/Enter/click would replay against later frames.
@@ -2070,6 +2224,7 @@ void App::draw() {
       case Screen::Duel: drawDuel(*this); break;
       case Screen::Queue: drawQueue(*this); break;
       case Screen::OpenRooms: drawOpenRooms(*this); break;
+      case Screen::ModScreen: drawModScreen(*this); break;
     }
   }
   p.popClip();

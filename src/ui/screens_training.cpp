@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 namespace gf {
@@ -79,6 +80,8 @@ void drawTraining(App& app) {
         }
     }
     y = rowY + (hasTiebreak || showMods ? 70 : 0) + 50;
+    // Streamed mods' room buttons (e.g. starting-cards' picker button).
+    y += drawModRoomButtons(app, (1080 - 200) / 2.0f, y, 200);
 
   // Main action: 480 x 90.
   Rect start{(1080 - 480) / 2.0f, y, 480, 90};

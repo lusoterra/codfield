@@ -487,6 +487,48 @@ std::string extractClientSegment(const std::string& js, const std::string& modId
     return js.substr(start, end - start);
 }
 
+std::string extractModSegments(const std::string& js, const std::string& modId) {
+    // Collect every module segment whose path is under mods/<id>/ or
+    // mods/_default/<id>/, in bundle order, and concatenate them: the
+    // bundle itself is one scope, so helpers from sibling files resolve
+    // exactly as they did there.
+    std::string out;
+    size_t pos = 0;
+    while (true) {
+        size_t at = js.find("\n  // mods/", pos);
+        if (at == std::string::npos) break;
+        size_t lineStart = at + 1;
+        size_t eol = js.find('\n', lineStart);
+        std::string line = trimStr(js.substr(lineStart + 4, eol == std::string::npos ? std::string::npos : eol - lineStart - 4));
+        std::string prefixA = "mods/" + modId + "/";
+        std::string prefixB = "mods/_default/" + modId + "/";
+        if (line.rfind(prefixA, 0) == 0 || line.rfind(prefixB, 0) == 0) {
+            size_t end = js.size();
+            size_t scan = eol == std::string::npos ? js.size() : eol + 1;
+            while (scan < js.size()) {
+                size_t nl = js.find('\n', scan);
+                if (nl == std::string::npos || nl + 1 >= js.size()) break;
+                // Next module comment: two-space indent, path-like line.
+                if (js.compare(nl + 1, 4, "  //") == 0) {
+                    size_t e2 = js.find('\n', nl + 1);
+                    std::string l2 = trimStr(js.substr(nl + 5, e2 == std::string::npos ? std::string::npos : e2 - nl - 5));
+                    if (l2.find(' ') == std::string::npos && l2.find('/') != std::string::npos && l2.find('.') != std::string::npos) {
+                        end = nl + 1;
+                        break;
+                    }
+                }
+                scan = nl + 1;
+            }
+            out += js.substr(lineStart, end - lineStart);
+            out += "\n";
+            pos = end > 0 ? end - 1 : end; // keep the newline so the next comment matches
+        } else {
+            pos = lineStart + 4;
+        }
+    }
+    return out;
+}
+
 std::string clientExportVar(const std::string& segment) {
     std::string found;
     size_t pos = 0;

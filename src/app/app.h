@@ -20,7 +20,7 @@
 
 namespace gf {
 
-enum class Screen { Home, Menu, Training, Battle, Settings, Lobby, Duel, Queue, OpenRooms };
+enum class Screen { Home, Menu, Training, Battle, Settings, Lobby, Duel, Queue, OpenRooms, ModScreen };
 
 enum class Dialog {
   None,
@@ -36,6 +36,7 @@ enum class Dialog {
   RoomMods,
   KickUser,
   OpenRoomName,
+  ModContent,
 };
 
 struct LaunchOptions {
@@ -144,8 +145,17 @@ class App {
   ojson userCount = ojson::object();
   int userCountWatch = 0;
   int roomWatch = 0;
+  ojson roomModsDoc = ojson::object(); // last room doc's "mods" state (for client mods)
   std::unique_ptr<ModRuntime> modRuntime; // streamed client mods (custom servers)
   std::string pendingModScreenId, pendingModScreen, pendingModScreenProps;
+  Screen modScreenReturn = Screen::Menu;
+  int modDialogId = -1;
+  std::string modDialogLabel;
+  std::string modFormBuffer, modFormSent, modFormProp; // TextForm two-way binding state
+  std::vector<std::pair<uint64_t, int>> modTimers; // (fireAtMs, timer id) from client mods
+  std::map<int, int> modSubWatches;                // subscription id -> api watch id
+  uint64_t modCatalogCachedVersion = UINT64_MAX;
+  std::string modCatalogJson;
   std::string roomMode;
   std::string roomId;
   bool roomMember = false;
@@ -279,6 +289,8 @@ class App {
   void toggleBible();
   void openDialog(Dialog d);
   void closeDialog();
+  // Shows a streamed client mod's screen (modTools.open / mode screens).
+  void openModScreen(const std::string& modId, const std::string& screen, const std::string& propsJson);
 
   // Servers.
   void connectToServer(const ServerEntry& entry, bool persist);
@@ -324,6 +336,7 @@ class App {
   void drawDialogPrivateRoom();
   void drawDialogOpenRoom();
   void drawDialogRoomMods();
+  void drawDialogModContent();
   void drawDialogKickUser();
   void drawChatOverlays();
   void drawDialogLanguage();
@@ -343,6 +356,7 @@ void drawLobby(App& app);
 void drawDuel(App& app);
 void drawQueue(App& app);
 void drawOpenRooms(App& app);
+void drawModScreen(App& app);
 
 // Shared widgets (ui/widgets.cpp).
 void drawPressOverlay(App& app, const Rect& r, float radius);

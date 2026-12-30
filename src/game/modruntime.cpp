@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <regex>
@@ -27,10 +28,44 @@ namespace gf {
 namespace {
 
 const char* kPrelude = R"MODJS(
-function __signal(init) { return { value: init }; }
+let __activeEffect = null;
+const __effects = new Set();
+const __effectQueue = new Set();
+function __markDirty(sig) {
+    for (const e of __effects) if (e.deps.has(sig)) __effectQueue.add(e);
+}
+function __signal(init) {
+    let v = init;
+    const s = {};
+    Object.defineProperty(s, "value", {
+        enumerable: true,
+        get() { if (__activeEffect) __activeEffect.deps.add(s); return v; },
+        set(x) { if (!Object.is(v, x)) { v = x; __markDirty(s); } },
+    });
+    return s;
+}
 function __computed(fn) { return { get value() { return fn(); } }; }
-function __effect(fn) { try { fn(); } catch (e) {} return { dispose() {} }; }
-function __untracked(fn) { return fn(); }
+function __runEffect(eff) {
+    const prev = __activeEffect;
+    eff.deps.clear();
+    __activeEffect = eff;
+    try { eff.fn(); } catch (e) {} finally { __activeEffect = prev; }
+}
+function __effect(fn) {
+    const eff = { fn: fn, deps: new Set(), dispose() { __effects.delete(eff); __effectQueue.delete(eff); } };
+    __effects.add(eff);
+    __runEffect(eff);
+    return eff;
+}
+function __flushEffects() {
+    let guard = 0;
+    while (__effectQueue.size && guard++ < 100) {
+        const pending = Array.from(__effectQueue);
+        __effectQueue.clear();
+        for (const e of pending) if (__effects.has(e)) __runEffect(e);
+    }
+}
+function __untracked(fn) { const prev = __activeEffect; __activeEffect = null; try { return fn(); } finally { __activeEffect = prev; } }
 const __hookStores = new Map();
 const __callCounts = new Map();
 let __curHooks = null;
@@ -58,7 +93,7 @@ function __hookSlot(make) {
     if (s === undefined) { s = make(); __curHooks.slots[i] = s; }
     return s;
 }
-function useSignal(init) { return __hookSlot(() => ({ value: init })); }
+function useSignal(init) { return __hookSlot(() => __signal(init)); }
 function useRef(init) { return __hookSlot(() => ({ current: init })); }
 function useState(init) {
     const s = useSignal(typeof init === "function" ? init() : init);
@@ -89,6 +124,11 @@ var BarButton = __host("BarButton");
 var Stage = __host("Stage");
 var TextForm = __host("TextForm");
 var Icon = __host("Icon");
+var ItemBubble = __host("ItemBubble");
+// Bundle-internal icon namespace (icons.ts exports): mods pass these as
+// icon props (e.g. icons_exports.RANKING_ICON); the native renderer maps
+// the marker back to a native glyph or draws the label only.
+var icons_exports = new Proxy({}, { get: (_t, k) => "__icon__" + String(k) });
 function __viewStub(name) { return { __nativeView: name }; }
 function __autoStub(name) {
     const f = function () { return undefined; };
@@ -115,14 +155,24 @@ var document = {
 var navigator = { userAgent: "godfield-native" };
 var location = { search: "", href: "", pathname: "/" };
 var localStorage = { getItem() { return null; }, setItem() {}, removeItem() {} };
-function requestAnimationFrame(_cb) { return 0; }
+function requestAnimationFrame(cb) { return __later(cb, 16, 0); }
 const __actions = new Map();
+let __formAction = -1;
 let __nextAction = 1;
 function __noteAction(fn) { const id = __nextAction++; __actions.set(id, fn); return id; }
+function __invokeInput(id, value) {
+    const fn = __actions.get(id);
+    if (!fn) return false;
+    try {
+        const r = fn({ currentTarget: { value: value }, target: { value: value }, preventDefault() {}, stopPropagation() {} });
+        if (r && typeof r.then === "function") r.catch(() => {});
+        return true;
+    } catch (e) { return false; }
+}
 function __invokeAction(id) {
     const fn = __actions.get(id);
     if (!fn) return false;
-    try { const r = fn(); if (r && typeof r.then === "function") r.catch(() => {}); return true; }
+    try { const r = fn({ preventDefault() {}, stopPropagation() {}, currentTarget: {}, target: {} }); if (r && typeof r.then === "function") r.catch(() => {}); return true; }
     catch (e) { return false; }
 }
 const __tickets = new Map();
@@ -177,10 +227,22 @@ function before(view, added) { return { __viewChange: true, kind: "before", view
 function after(view, added) { return { __viewChange: true, kind: "after", view: view, added: added }; }
 const ms = { fast: 250, normal: 500, slow: 750, long: 1000, display: 1500, message: 2000, death: 2500 };
 const state = { rules: {}, language: "en" };
-const room = { value: null };
-const mode = { value: { key: "training", index: 0 } };
-const page = { value: { name: "menu" } };
-const userName = { value: "" };
+state.translations = new Proxy({}, {
+    get(_t, prop) {
+        if (typeof prop !== "string") return undefined;
+        const groups = { Home: "home", Menu: "menu", Settings: "settings", Private: "private", Duel: "duel", Training: "training", Game: "game", App: "app" };
+        const m = /^get(\w+)Text$/.exec(prop);
+        if (m) {
+            const group = groups[m[1]] || m[1].charAt(0).toLowerCase() + m[1].slice(1);
+            return (k) => { const v = __nativeGameText(group, k); return v === null || v === undefined ? k : v; };
+        }
+        return undefined;
+    },
+});
+const room = __signal(null);
+const mode = __signal({ key: "training", index: 0 });
+const page = __signal({ name: "menu" });
+const userName = __signal("");
 const originalModes = { canHide: () => false };
 function __mergeState() {
     try {
@@ -189,19 +251,35 @@ function __mergeState() {
         if (s.language) state.language = s.language;
     } catch (e) {}
 }
+let __lastRoomJson = "";
+let __lastModeJson = "";
 function __refreshNativeSignals() {
     try {
-        const r = JSON.parse(__nativeRoomJson());
-        room.value = r;
-        if (r && r.page) page.value = { name: r.page };
-        if (r && r.userName !== undefined) userName.value = r.userName;
+        const text = __nativeRoomJson();
+        if (text !== __lastRoomJson) {
+            __lastRoomJson = text;
+            const r = JSON.parse(text);
+            room.value = r;
+            if (r && r.page) page.value = { name: r.page };
+            if (r && r.userName !== undefined) userName.value = r.userName;
+        }
+    } catch (e) {}
+    try {
+        const text = __nativeModeJson();
+        if (text !== __lastModeJson) {
+            __lastModeJson = text;
+            mode.value = JSON.parse(text);
+        }
     } catch (e) {}
 }
 function __beginRender() {
+    if (__actions.size > 8192) __actions.clear();
+    __refreshCatalog();
     __callCounts.clear();
     __pendingEffects = [];
     __mergeState();
     __refreshNativeSignals();
+    __flushEffects();
 }
 function paced(t) {
     const p = state.rules && state.rules.animationPercent ? state.rules.animationPercent : 100;
@@ -209,9 +287,25 @@ function paced(t) {
 }
 function playSound(name) { __nativePlaySound(String(name)); }
 function closeDialog() { __nativeCloseDialog(); }
-function createRoom(modeKey, password) { __nativeCreateRoom(String(modeKey), password ? String(password) : ""); }
-function openMode(modeKey, roomId) { __nativeOpenMode(String(modeKey), roomId ? String(roomId) : ""); }
-function openDialog(_arg) {}
+function __modeKeyOf(m) { return m && typeof m === "object" ? String(m.key || "") : String(m || ""); }
+function getFirebaseUserId() { return __nativeUserId(); }
+function createRoom(modeKey, password) {
+    const t = __ticketPromise();
+    __nativeCreateRoom(__modeKeyOf(modeKey), password ? String(password) : "", t.id);
+    return t.promise;
+}
+function openMode(modeKey, roomId) { __nativeOpenMode(__modeKeyOf(modeKey), roomId ? String(roomId) : ""); }
+const __dialogs = new Map();
+let __nextDialog = 1;
+function openDialog(arg) {
+    const id = __nextDialog++;
+    let label = "";
+    let content = null;
+    if (typeof arg === "string") label = arg;
+    else if (arg && typeof arg === "object") { label = arg.label || ""; content = arg.content || null; }
+    __dialogs.set(id, { label: label, content: content });
+    __nativeOpenDialog(id, label);
+}
 const sounds = {
     addCurse: "add-curse", addItem: "add-item", alert: "alert", atkBy2xMp: "atk-by-2x-mp",
     attackByGuardian: "attack-by-guardian", attackDyingly: "attack-dyingly", attractDanger: "attract-danger",
@@ -232,6 +326,7 @@ const sounds = {
     timeGaugeAlarm: "time-gauge-alarm", turnPlayer: "turn-player", upgradeDisease: "upgrade-disease",
     upgradeHeaven: "upgrade-heaven", useNoItems: "use-no-items", winGame: "win-game",
 };
+const __failedLogged = new Set();
 function __expand(node) {
     if (node === null || node === undefined || node === false || node === true) return null;
     if (typeof node === "string" || typeof node === "number") {
@@ -256,7 +351,14 @@ function __expand(node) {
         const prev = __enter(type);
         let out = null;
         let failed = false;
-        try { out = type(props); } catch (e) { failed = true; }
+        try { out = type(props); } catch (e) {
+            failed = true;
+            const key = type.name || "?";
+            if (!__failedLogged.has(key)) {
+                __failedLogged.add(key);
+                __nativeLog("[" + key + "] " + ((e && e.message) || e) + " @ " + String(e && e.stack || "").split("\n").slice(0, 3).join(" | "));
+            }
+        }
         __exit(prev);
         __runEffects();
         if (failed) {
@@ -279,17 +381,26 @@ function __expand(node) {
         if (k === "children") continue;
         const v = props[k];
         if (typeof v === "function") {
-            if (k === "action" || k === "onClick" || k === "onSubmit") actionId = __noteAction(v);
+            const aid = __noteAction(v);
+            outProps[k + "__action"] = String(aid);
+            if (k === "action" || k === "onClick" || k === "onSubmit") actionId = aid;
             continue;
         }
         if (v === null || v === undefined) continue;
         if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") outProps[k] = String(v);
         else if (Array.isArray(v)) outProps[k] = v.map((x) => String(x)).join(" ");
+        else if (typeof v === "object" && !v.__vnode) {
+            try { outProps[k + "__json"] = JSON.stringify(v).slice(0, 4096); } catch (e) {}
+        }
     }
+    if (actionId < 0 && outProps.type === "submit" && __formAction >= 0) actionId = __formAction;
     const kids = [];
     const ch = props.children;
     const list = Array.isArray(ch) ? ch : (ch === undefined ? [] : [ch]);
+    const savedForm = __formAction;
+    if (tag === "form" && typeof props.onSubmit === "function") __formAction = actionId;
     for (const c of list) { const e = __expand(c); if (e) kids.push(e); }
+    __formAction = savedForm;
     return { type: tag, props: outProps, actionId: actionId, children: kids };
 }
 function __renderComponent(fn, propsJson) {
@@ -354,6 +465,113 @@ function __callEventJson(id, action, eventJson, side) {
     __runEffects();
     return JSON.stringify({ pictures: __pictures, nextCalled: nextCalled, error: err });
 }
+
+const __timers = new Map();
+let __nextTimer = 1;
+function __later(fn, ms, interval) {
+    const id = __nextTimer++;
+    __timers.set(id, { fn: fn, interval: interval || 0, ms: ms || 0 });
+    __nativeScheduleTimer(id, ms || 0);
+    return id;
+}
+function setTimeout(fn, ms) { return __later(fn, ms || 0, 0); }
+function setInterval(fn, ms) { return __later(fn, ms || 0, ms || 1); }
+function clearTimeout(id) { __timers.delete(id); __nativeCancelTimer(id); }
+function clearInterval(id) { clearTimeout(id); }
+function __fireTimer(id) {
+    const t = __timers.get(id);
+    if (!t) return;
+    if (t.interval > 0) __nativeScheduleTimer(id, t.ms);
+    else __timers.delete(id);
+    try { t.fn(); } catch (e) {}
+}
+const __catalogCache = { version: -1, items: [] };
+var allCategories = [];
+function __refreshCatalog() {
+    try {
+        const v = __nativeCatalogVersion();
+        if (v === __catalogCache.version) return;
+        const c = JSON.parse(__nativeCatalogJson());
+        __catalogCache.version = v;
+        __catalogCache.items = c || [];
+        const seen = [];
+        for (const it of __catalogCache.items) if (!seen.includes(it.category)) seen.push(it.category);
+        allCategories.length = 0;
+        for (const key of seen) allCategories.push({ key: key });
+    } catch (e) {}
+}
+function itemGroups(category, _layout) {
+    return [{ items: __catalogCache.items.filter((c) => c.category === (category && category.key)) }];
+}
+function cardKey(card) { return card && card.key ? card.key : String(card && card.id !== undefined ? card.id : ""); }
+function itemImage(card) { return card && card.imagePath ? card.imagePath : ""; }
+function __renderAdded(viewName, propsJson) {
+    __beginRender();
+    let props = {};
+    try { props = JSON.parse(propsJson || "{}"); } catch (e) {}
+    for (const id of Object.keys(__clientMods)) {
+        const c = __clientMods[id];
+        for (const change of (c.views || [])) {
+            if (!change || !change.view || change.view.__nativeView !== viewName) continue;
+            if (change.kind !== "after" && change.kind !== "before") continue;
+            const comp = change.added;
+            if (typeof comp !== "function") continue;
+            const prev = __enter(comp);
+            let out = null;
+            let failed = false;
+            try { out = comp(props); } catch (e) {
+                failed = true;
+                const key = "added:" + viewName;
+                if (!__failedLogged.has(key)) {
+                    __failedLogged.add(key);
+                    __nativeLog("[" + key + "] " + ((e && e.message) || e));
+                }
+            }
+            __exit(prev);
+            __runEffects();
+            if (failed) continue;
+            const expanded = __expand(out);
+            if (expanded) return JSON.stringify(expanded);
+        }
+    }
+    return "null";
+}
+function __renderButton(id, kind, index) {
+    const c = __clientMods[id];
+    const arr = c && c[kind];
+    if (!arr || !arr[index]) return "null";
+    return __renderComponent(arr[index], "{}");
+}
+function __renderDialog(id) {
+    const d = __dialogs.get(id);
+    if (!d || !d.content) return "null";
+    return __renderComponent(d.content, "{}");
+}
+
+const __subs = new Map();
+let __nextSub = 1;
+var firestoreDocument = {
+    userCount: "status/user_count",
+    rankings: (mode) => "rankings/" + mode,
+    records: (userId) => "records/" + userId,
+    room: (mode, roomId) => "modes/" + mode + "/rooms/" + roomId,
+    roomMessages: (mode, roomId, audience) => "modes/" + mode + "/rooms/" + roomId + "/messages/" + audience,
+};
+function subscribeToFirestoreDocument(path, cb) {
+    const id = __nextSub++;
+    __subs.set(id, cb);
+    __nativeSubscribe(id, String(path));
+    return () => { __subs.delete(id); __nativeUnsubscribe(id); };
+}
+function __deliverSub(id, json) {
+    const cb = __subs.get(id);
+    if (!cb) return;
+    let doc = {};
+    try { doc = JSON.parse(json); } catch (e) {}
+    const data = { get: (k) => doc[k] };
+    try { cb(data); } catch (e) {}
+}
+function toInteropObject(v) { return v; }
 )MODJS";
 
 const JSClass kGlobalClass = {"global", JSCLASS_GLOBAL_FLAGS, &JS::DefaultGlobalClassOps};
@@ -394,7 +612,7 @@ struct ModRuntime::Impl {
     ModRuntimeHost host;
     std::map<std::string, ModClientInfo> clients;
     std::vector<std::string> loadOrder;
-    std::map<std::string, ModVNode> bibleCache;
+    std::map<std::string, ModVNode> renderCache; // vnode trees keyed by render kind+args
     std::deque<js::UniquePtr<JS::Dispatchable>> jobs;
     JS::Realm* enteredRealm = nullptr; // realm entered at init, left at teardown
     std::string lastError;
@@ -593,7 +811,9 @@ bool nativeCloseDialog(JSContext* cx, unsigned argc, JS::Value* vp) {
 bool nativeCreateRoom(JSContext* cx, unsigned argc, JS::Value* vp) {
     JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
     auto* impl = implOf(cx);
-    if (impl && impl->host.createRoom) impl->host.createRoom(stringArg(cx, args, 0), stringArg(cx, args, 1));
+    int32_t ticket = 0;
+    if (args.length() > 2) JS::ToInt32(cx, args[2], &ticket);
+    if (impl && impl->host.createRoom) impl->host.createRoom(stringArg(cx, args, 0), stringArg(cx, args, 1), (int)ticket);
     args.rval().setUndefined();
     return true;
 }
@@ -602,6 +822,106 @@ bool nativeOpenMode(JSContext* cx, unsigned argc, JS::Value* vp) {
     JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
     auto* impl = implOf(cx);
     if (impl && impl->host.openMode) impl->host.openMode(stringArg(cx, args, 0), stringArg(cx, args, 1));
+    args.rval().setUndefined();
+    return true;
+}
+
+bool nativeUserId(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    // The uid travels in roomJson (userName-adjacent); expose it directly.
+    auto* impl = implOf(cx);
+    std::string uid;
+    if (impl && impl->host.roomJson) {
+        try {
+            ojson j = ojson::parse(impl->host.roomJson());
+            if (j.contains("userId") && j["userId"].is_string()) uid = j["userId"].get<std::string>();
+        } catch (...) {
+        }
+    }
+    JS::RootedString s(cx, JS_NewStringCopyZ(cx, uid.c_str()));
+    args.rval().setString(s);
+    return true;
+}
+
+bool nativeSubscribe(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    int32_t id = 0;
+    if (args.length() > 0) JS::ToInt32(cx, args[0], &id);
+    if (impl && impl->host.subscribe) impl->host.subscribe((int)id, stringArg(cx, args, 1));
+    args.rval().setUndefined();
+    return true;
+}
+
+bool nativeUnsubscribe(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    int32_t id = 0;
+    if (args.length() > 0) JS::ToInt32(cx, args[0], &id);
+    if (impl && impl->host.unsubscribe) impl->host.unsubscribe((int)id);
+    args.rval().setUndefined();
+    return true;
+}
+
+bool nativeCatalogVersion(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    long long v = (impl && impl->host.catalogVersion) ? impl->host.catalogVersion() : 0;
+    args.rval().setNumber((double)v);
+    return true;
+}
+
+bool nativeCatalogJson(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    std::string json = "[]";
+    if (impl && impl->host.catalogJson) json = impl->host.catalogJson();
+    JS::RootedString s(cx, JS_NewStringCopyZ(cx, json.c_str()));
+    args.rval().setString(s);
+    return true;
+}
+
+bool nativeGameText(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    std::optional<std::string> t;
+    if (impl && impl->host.gameText) t = impl->host.gameText(stringArg(cx, args, 0), stringArg(cx, args, 1));
+    if (t) {
+        JS::RootedString s(cx, JS_NewStringCopyZ(cx, t->c_str()));
+        args.rval().setString(s);
+    } else {
+        args.rval().setNull();
+    }
+    return true;
+}
+
+bool nativeOpenDialog(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    int32_t id = 0;
+    if (args.length() > 0) JS::ToInt32(cx, args[0], &id);
+    if (impl && impl->host.openDialog) impl->host.openDialog((int)id, stringArg(cx, args, 1));
+    args.rval().setUndefined();
+    return true;
+}
+
+bool nativeScheduleTimer(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    int32_t id = 0, ms = 0;
+    if (args.length() > 0) JS::ToInt32(cx, args[0], &id);
+    if (args.length() > 1) JS::ToInt32(cx, args[1], &ms);
+    if (impl && impl->host.scheduleTimer) impl->host.scheduleTimer((int)id, (int)ms);
+    args.rval().setUndefined();
+    return true;
+}
+
+bool nativeCancelTimer(JSContext* cx, unsigned argc, JS::Value* vp) {
+    JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+    auto* impl = implOf(cx);
+    int32_t id = 0;
+    if (args.length() > 0) JS::ToInt32(cx, args[0], &id);
+    if (impl && impl->host.cancelTimer) impl->host.cancelTimer((int)id);
     args.rval().setUndefined();
     return true;
 }
@@ -715,12 +1035,15 @@ Aliases inferAliases(const std::string& seg, const std::set<std::string>& declar
             varToCallee[(*it)[1].str()] = (*it)[2].str();
     }
     auto varMutated = [&](const std::string& v) {
-        static const std::regex tail(R"(\.value\s*(?:=|\+\+|--))");
         std::string needle = v + ".value";
         size_t at = seg.find(needle);
         while (at != std::string::npos) {
-            std::string after = seg.substr(at + needle.size(), 12);
-            if (std::regex_search(after, tail)) return true;
+            size_t j = seg.find_first_not_of(" \t\r\n", at + needle.size());
+            if (j != std::string::npos) {
+                if (seg[j] == '=') return true;
+                if (seg[j] == '+' && j + 1 < seg.size() && seg[j + 1] == '+') return true;
+                if (seg[j] == '-' && j + 1 < seg.size() && seg[j + 1] == '-') return true;
+            }
             at = seg.find(needle, at + 1);
         }
         return false;
@@ -938,8 +1261,17 @@ bool ModRuntime::init(ModRuntimeHost host) {
         {"__nativeModeJson", nativeModeJson, 0},
         {"__nativeOpenScreen", nativeOpenScreen, 3},
         {"__nativeCloseDialog", nativeCloseDialog, 0},
-        {"__nativeCreateRoom", nativeCreateRoom, 2},
+        {"__nativeCreateRoom", nativeCreateRoom, 3},
         {"__nativeOpenMode", nativeOpenMode, 2},
+        {"__nativeUserId", nativeUserId, 0},
+        {"__nativeCatalogVersion", nativeCatalogVersion, 0},
+        {"__nativeCatalogJson", nativeCatalogJson, 0},
+        {"__nativeGameText", nativeGameText, 2},
+        {"__nativeOpenDialog", nativeOpenDialog, 2},
+        {"__nativeScheduleTimer", nativeScheduleTimer, 2},
+        {"__nativeCancelTimer", nativeCancelTimer, 1},
+        {"__nativeSubscribe", nativeSubscribe, 2},
+        {"__nativeUnsubscribe", nativeUnsubscribe, 1},
     };
     for (auto& n : natives) {
         if (!JS_DefineFunction(impl.cx, global, n.name, n.fn, n.nargs, 0)) return false;
@@ -955,9 +1287,11 @@ bool ModRuntime::init(ModRuntimeHost host) {
 void ModRuntime::loadBundle(const std::string& js, const std::vector<std::string>& modIds) {
     if (!available()) return;
     Impl& impl = *impl_;
+    impl.renderCache.clear();
     static const std::regex notDefinedRe(R"(([A-Za-z_$][\w$]*) is not defined)");
     for (const std::string& id : modIds) {
-        std::string segment = extractClientSegment(js, id);
+        std::string segment = extractModSegments(js, id);
+        if (segment.empty()) segment = extractClientSegment(js, id);
         if (segment.empty()) continue;
         std::string exportVar = clientExportVar(segment);
         if (exportVar.empty()) {
@@ -1044,9 +1378,9 @@ bool ModRuntime::hasEvent(const std::string& action) const {
 
 ModVNode ModRuntime::renderBible(const std::string& id, const std::string& name) {
     if (!available()) return ModVNode{};
-    std::string key = id + "\n" + name;
-    auto it = impl_->bibleCache.find(key);
-    if (it != impl_->bibleCache.end()) return it->second;
+    std::string key = "bible\n" + id + "\n" + name;
+    auto it = impl_->renderCache.find(key);
+    if (it != impl_->renderCache.end()) return it->second;
     std::string json;
     if (!impl_->eval("__renderBible(" + jsStringLiteral(id) + ", " + jsStringLiteral(name) + ")", "modhost-render.js", &json) ||
         json == "null" || json == "undefined")
@@ -1057,22 +1391,118 @@ ModVNode ModRuntime::renderBible(const std::string& id, const std::string& name)
     } catch (...) {
         return ModVNode{};
     }
-    impl_->bibleCache[key] = node;
+    impl_->renderCache[key] = node;
     return node;
 }
 
 ModVNode ModRuntime::renderScreen(const std::string& id, const std::string& screen, const std::string& propsJson) {
     if (!available()) return ModVNode{};
+    std::string key = "screen\n" + id + "\n" + screen + "\n" + propsJson;
+    auto cit = impl_->renderCache.find(key);
+    if (cit != impl_->renderCache.end()) return cit->second;
     std::string json;
+    static const bool debugViews = getenv("GODFIELD_DEBUG_MODVIEWS") != nullptr;
     if (!impl_->eval("__renderScreen(" + jsStringLiteral(id) + ", " + jsStringLiteral(screen) + ", " + jsStringLiteral(propsJson) + ")",
                      "modhost-render.js", &json) ||
         json == "null" || json == "undefined")
         return ModVNode{};
+    if (debugViews) fprintf(stderr, "mods[view] %s/%s: %.3000s\n", id.c_str(), screen.c_str(), json.c_str());
     try {
-        return vnodeFromJson(ojson::parse(json));
+        ModVNode node = vnodeFromJson(ojson::parse(json));
+        impl_->renderCache[key] = node;
+        return node;
     } catch (...) {
         return ModVNode{};
     }
+}
+
+ModVNode ModRuntime::renderDialog(int dialogId) {
+    if (!available()) return ModVNode{};
+    std::string key = "dialog\n" + std::to_string(dialogId);
+    auto cit = impl_->renderCache.find(key);
+    if (cit != impl_->renderCache.end()) return cit->second;
+    std::string json;
+    static const bool debugViews = getenv("GODFIELD_DEBUG_MODVIEWS") != nullptr;
+    if (!impl_->eval("__renderDialog(" + std::to_string(dialogId) + ")", "modhost-render.js", &json) || json == "null" ||
+        json == "undefined")
+        return ModVNode{};
+    if (debugViews) fprintf(stderr, "mods[view] dialog %d: %.3000s\n", dialogId, json.c_str());
+    try {
+        ModVNode node = vnodeFromJson(ojson::parse(json));
+        impl_->renderCache[key] = node;
+        return node;
+    } catch (...) {
+        return ModVNode{};
+    }
+}
+
+std::vector<ModVNode> ModRuntime::renderButtons(const std::string& kind) {
+    std::vector<ModVNode> out;
+    if (!available()) return out;
+    for (auto& id : impl_->loadOrder) {
+        auto* inf = info(id);
+        if (!inf) continue;
+        if (impl_->host.isModOn && !impl_->host.isModOn(id)) continue;
+        int count = kind == "roomButtons" ? inf->roomButtons : inf->barButtons;
+        for (int i = 0; i < count; i++) {
+            std::string bkey = "button\n" + id + "\n" + kind + "\n" + std::to_string(i);
+            auto cit = impl_->renderCache.find(bkey);
+            if (cit != impl_->renderCache.end()) {
+                out.push_back(cit->second);
+                continue;
+            }
+            std::string json;
+            std::string call = "__renderButton(" + jsStringLiteral(id) + ", " + jsStringLiteral(kind) + ", " + std::to_string(i) + ")";
+            if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") continue;
+            if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods[view] button %s/%s[%d]: %.1500s\n", id.c_str(), kind.c_str(), i, json.c_str());
+            try {
+                ModVNode node = vnodeFromJson(ojson::parse(json));
+                if (!node.type.empty()) {
+                    impl_->renderCache[bkey] = node;
+                    out.push_back(node);
+                }
+            } catch (...) {
+            }
+        }
+    }
+    return out;
+}
+
+ModVNode ModRuntime::renderAdded(const std::string& viewName, const std::string& propsJson) {
+    if (!available()) return ModVNode{};
+    std::string key = "added\n" + viewName + "\n" + propsJson;
+    auto cit = impl_->renderCache.find(key);
+    if (cit != impl_->renderCache.end()) return cit->second;
+    std::string json;
+    std::string call = "__renderAdded(" + jsStringLiteral(viewName) + ", " + jsStringLiteral(propsJson) + ")";
+    if (!impl_->eval(call, "modhost-render.js", &json) || json == "null" || json == "undefined") return ModVNode{};
+    if (getenv("GODFIELD_DEBUG_MODVIEWS")) fprintf(stderr, "mods[view] added %s: %.800s\n", viewName.c_str(), json.c_str());
+    try {
+        ModVNode node = vnodeFromJson(ojson::parse(json));
+        impl_->renderCache[key] = node;
+        return node;
+    } catch (...) {
+        return ModVNode{};
+    }
+}
+
+bool ModRuntime::hasScreen(const std::string& id, const std::string& name) const {
+    auto* inf = info(id);
+    return inf && std::find(inf->screens.begin(), inf->screens.end(), name) != inf->screens.end();
+}
+
+void ModRuntime::deliverSubscription(int subId, const std::string& json) {
+    if (!available()) return;
+    std::string out;
+    impl_->eval("__deliverSub(" + std::to_string(subId) + ", " + jsStringLiteral(json) + ")", "modhost-sub.js", &out);
+    impl_->renderCache.clear();
+}
+
+void ModRuntime::fireTimer(int timerId) {
+    if (!available()) return;
+    std::string out;
+    impl_->eval("__fireTimer(" + std::to_string(timerId) + ")", "modhost-timer.js", &out);
+    impl_->renderCache.clear();
 }
 
 std::optional<ModRuntime::EventResult> ModRuntime::callEvent(const std::string& action, const std::string& eventJson, int side) {
@@ -1114,14 +1544,24 @@ std::optional<ModRuntime::EventResult> ModRuntime::callEvent(const std::string& 
 bool ModRuntime::invokeAction(int actionId) {
     if (!available() || actionId < 0) return false;
     std::string out;
-    return impl_->eval("__invokeAction(" + std::to_string(actionId) + ")", "modhost-invoke.js", &out);
+    bool ok = impl_->eval("__invokeAction(" + std::to_string(actionId) + ")", "modhost-invoke.js", &out);
+    impl_->renderCache.clear();
+    return ok;
+}
+
+bool ModRuntime::invokeInput(int actionId, const std::string& value) {
+    if (!available() || actionId < 0) return false;
+    std::string out;
+    bool ok = impl_->eval("__invokeInput(" + std::to_string(actionId) + ", " + jsStringLiteral(value) + ")", "modhost-invoke.js", &out);
+    impl_->renderCache.clear();
+    return ok;
 }
 
 void ModRuntime::resolveTicket(int ticket, const std::string& json) {
     if (!available()) return;
-    impl_->bibleCache.clear();
     std::string out;
     impl_->eval("__resolveTicketJson(" + std::to_string(ticket) + ", " + jsStringLiteral(json) + ")", "modhost-ticket.js", &out);
+    impl_->renderCache.clear();
 }
 
 std::optional<std::string> ModRuntime::soundOverride(const std::string& soundName) const {

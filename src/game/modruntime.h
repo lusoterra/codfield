@@ -34,8 +34,16 @@ struct ModRuntimeHost {
     std::function<std::string()> roomJson;  // {"id","mode","users","battle",...}
     std::function<std::string()> modeJson;  // {"key","index"}
     std::function<void(const std::string& id, const std::string& screen, const std::string& propsJson)> openScreen;
+    std::function<void(int dialogId, const std::string& label)> openDialog;
+    std::function<long long()> catalogVersion;
+    std::function<std::string()> catalogJson;
+    std::function<std::optional<std::string>(const std::string& group, const std::string& key)> gameText;
+    std::function<void(int timerId, int ms)> scheduleTimer;
+    std::function<void(int timerId)> cancelTimer;
+    std::function<void(int subId, const std::string& path)> subscribe;
+    std::function<void(int subId)> unsubscribe;
     std::function<void()> closeDialog;
-    std::function<void(const std::string& mode, const std::string& password)> createRoom;
+    std::function<void(const std::string& mode, const std::string& password, int ticket)> createRoom;
     std::function<void(const std::string& mode, const std::string& roomId)> openMode;
 };
 
@@ -77,6 +85,15 @@ public:
     // Rendered trees. Bible renders are cached until a ticket resolves.
     ModVNode renderBible(const std::string& id, const std::string& name);
     ModVNode renderScreen(const std::string& id, const std::string& screen, const std::string& propsJson);
+    ModVNode renderDialog(int dialogId);
+    // Room/bar buttons of every on-mod, in load order.
+    std::vector<ModVNode> renderButtons(const std::string& kind);
+    // The added component of an after/before view change for `viewName`
+    // (first loaded on-mod wins), rendered with the given props JSON.
+    ModVNode renderAdded(const std::string& viewName, const std::string& propsJson);
+    bool hasScreen(const std::string& id, const std::string& name) const;
+    void fireTimer(int timerId);
+    void deliverSubscription(int subId, const std::string& json);
 
     // Runs a battle event handler for `action` (last loaded on-mod wins,
     // like the web registry). Returns the mod id, the first picture vnode
@@ -91,6 +108,8 @@ public:
     std::optional<EventResult> callEvent(const std::string& action, const std::string& eventJson, int side);
 
     bool invokeAction(int actionId);
+    // Invokes a recorded input handler with a fake input event carrying `value`.
+    bool invokeInput(int actionId, const std::string& value);
     void resolveTicket(int ticket, const std::string& json);
     std::optional<std::string> soundOverride(const std::string& soundName) const;
     const std::string& lastError() const;

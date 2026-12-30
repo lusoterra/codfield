@@ -1,5 +1,7 @@
 #include "ui/modview.h"
 
+#include <algorithm>
+
 #include "app/app.h"
 #include "ui/theme.h"
 
@@ -38,8 +40,8 @@ bool isDisabled(const ModVNode& node) {
 }
 
 float drawButton(App& app, const ModVNode& node, float x, float y, float w, float fontSize, bool barButton) {
-    float h = barButton ? 40.0f : 54.0f;
-    float size = barButton ? 20.0f : 24.0f;
+    float h = barButton ? 30.0f : 54.0f;
+    float size = barButton ? 18.0f : 24.0f;
     bool disabled = isDisabled(node);
     Rect r{x, y, w, h};
     if (barButton) {
@@ -50,6 +52,10 @@ float drawButton(App& app, const ModVNode& node, float x, float y, float w, floa
         app.p.rect(r.x, r.y, r.w, r.h, disabled ? theme::gray : theme::brandBlue, 10);
     }
     std::string label = subtreeText(node);
+    if (label.empty()) {
+        auto lit = node.props.find("label");
+        if (lit != node.props.end()) label = lit->second;
+    }
     if (!label.empty()) {
         Color fg = disabled ? theme::gray : (node.type == "RoomButton" ? theme::brand : theme::mint);
         if (barButton) fg = theme::barText;
@@ -67,7 +73,7 @@ float drawButton(App& app, const ModVNode& node, float x, float y, float w, floa
             }
         }
     }
-    if (!disabled && node.actionId >= 0 && app.modRuntime && app.clicked(r)) app.modRuntime->invokeAction(node.actionId);
+    if (!disabled && !app.dialogJustOpened && node.actionId >= 0 && app.modRuntime && app.clicked(r)) app.modRuntime->invokeAction(node.actionId);
     return h;
 }
 
@@ -79,6 +85,35 @@ float drawModVNode(App& app, const ModVNode& node, float x, float y, float w, fl
     if (type == "#text") return drawTextBlock(app, node.text, x, y, w, fontSize, false, theme::text);
     if (type == "Button" || type == "RoomButton") return drawButton(app, node, x, y, w, fontSize, false);
     if (type == "BarButton") return drawButton(app, node, x, y, w, fontSize, true);
+    if (type == "ItemBubble") {
+        float h = 110;
+        app.p.rect(x, y, w, h, theme::cream, 10, 2, theme::brand);
+        std::string name;
+        std::string imgPath;
+        auto it = node.props.find("item__json");
+        if (it != node.props.end()) {
+            try {
+                ojson item = ojson::parse(it->second);
+                if (item.contains("name") && item["name"].is_string()) name = item["name"].get<std::string>();
+                if (item.contains("imagePath") && item["imagePath"].is_string())
+                    imgPath = item["imagePath"].get<std::string>();
+                else if (item.contains("modelId") && item["modelId"].is_number_integer()) {
+                    int mid = (int)item["modelId"].get<long long>();
+                    if (mid > 0) imgPath = app.data.itemImagePath(app.data.card(mid));
+                } else if (item.contains("id") && item["id"].is_number_integer()) {
+                    int mid = (int)item["id"].get<long long>();
+                    if (mid > 0) imgPath = app.data.itemImagePath(app.data.card(mid));
+                }
+            } catch (...) {
+            }
+        }
+        if (!imgPath.empty()) {
+            Texture t = app.images.asset(imgPath);
+            if (t != kNoTexture) app.p.image(t, x + 10, y + 10, 90, 90);
+        }
+        if (!name.empty()) app.p.text(name, x + 112, y + 30, 26, true, theme::brand, 40, Align::Left, w - 124, true);
+        return h;
+    }
     if (type == "img") {
         auto it = node.props.find("src");
         float h = w * 0.75f;
@@ -127,11 +162,100 @@ float drawModVNode(App& app, const ModVNode& node, float x, float y, float w, fl
         return drawTextBlock(app, subtreeText(node), x, y, w, fontSize, false, theme::text);
     }
     if (type == "TextForm") {
-        // A labelled text input in the web API; draw its descendants stacked.
-        return stackChildren(app, node, x, y, w, fontSize);
+        // The web TextForm component: caption + controlled input + submit
+        // button from props. The buffer is two-way bound to the JS signal
+        // through the onInput handler.
+        float cy = y;
+        auto captionIt = node.props.find("caption");
+        if (captionIt != node.props.end() && !captionIt->second.empty())
+            cy += drawTextBlock(app, captionIt->second, x, cy, w, 24, true, theme::brand) + 8;
+        std::string propVal;
+        auto vit = node.props.find("value");
+        if (vit != node.props.end()) propVal = vit->second;
+        if (propVal != app.modFormProp) {
+            if (app.modFormBuffer == app.modFormSent) app.modFormBuffer = propVal;
+            app.modFormProp = propVal;
+        }
+        size_t maxLen = 64;
+        auto mit = node.props.find("maxLength");
+        if (mit != node.props.end()) {
+            int v = atoi(mit->second.c_str());
+            if (v > 0) maxLen = (size_t)v;
+        }
+        Rect inputRect{x, cy, w, 48};
+        textField(app, "mod.textform", inputRect, app.modFormBuffer, maxLen, 22, theme::input, theme::olive, false, false, "");
+        cy += 48 + 10;
+        auto onInputIt = node.props.find("onInput__action");
+        if (onInputIt != node.props.end() && app.modFormBuffer != app.modFormSent) {
+            if (app.modRuntime) app.modRuntime->invokeInput(atoi(onInputIt->second.c_str()), app.modFormBuffer);
+            app.modFormSent = app.modFormBuffer;
+        }
+        auto submitIt = node.props.find("submit__action");
+        int submitId = submitIt != node.props.end() ? atoi(submitIt->second.c_str()) : node.actionId;
+        auto actionIt = node.props.find("action");
+        std::string submitLabel = actionIt != node.props.end() ? actionIt->second : "";
+        bool busy = node.props.count("busy") && node.props.at("busy") == "true";
+        if (!submitLabel.empty()) {
+            Rect btn{x, cy, w, 52};
+            app.p.rect(btn.x, btn.y, btn.w, btn.h, busy ? theme::gray : theme::brandBlue, 10);
+            app.p.text(submitLabel, btn.x + 8, btn.y, 24, true, theme::mint, btn.h, Align::Center, btn.w - 16, true);
+            drawPressOverlay(app, btn, 10);
+            if (!busy && !app.dialogJustOpened && submitId >= 0 && app.modRuntime && app.clicked(btn)) app.modRuntime->invokeAction(submitId);
+            cy += 52;
+        }
+        return cy - y;
     }
-    // Containers and unknown components: stack the children.
-    return stackChildren(app, node, x, y, w, fontSize);
+    // Containers and unknown components: stack the children. A node with
+    // an action (e.g. a clickable row div) acts as one big button.
+    float h = stackChildren(app, node, x, y, w, fontSize);
+    if (!app.dialogJustOpened && node.actionId >= 0 && app.modRuntime && app.clicked(Rect{x, y, w, h})) app.modRuntime->invokeAction(node.actionId);
+    return h;
+}
+
+float drawModRoomButtons(App& app, float x, float y, float w) {
+    if (!app.modRuntime) return 0;
+    float cy = y;
+    for (auto& node : app.modRuntime->renderButtons("roomButtons")) {
+        cy += drawModVNode(app, node, x, cy, w, 24) + 8;
+    }
+    return cy - y;
+}
+
+void drawModScreen(App& app) {
+    auto& p = app.p;
+    p.rect(0, 30, 1080, 660, theme::cream);
+    if (!app.modRuntime) return;
+    float wheel = app.wheelDelta;
+    app.wheelDelta = 0;
+    app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - 620.0f));
+    ModVNode node = app.modRuntime->renderScreen(app.pendingModScreenId, app.pendingModScreen, app.pendingModScreenProps);
+    if (!node.type.empty()) {
+        float h = drawModVNode(app, node, 60, 30 + 16 - app.pageScroll, 960, 24);
+        app.pageScrollMax = h + 32;
+    }
+}
+
+void App::drawDialogModContent() {
+    float w = 760, h = 560;
+    float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+    p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+    std::string title = modDialogLabel;
+    if (title.empty()) title = pendingModScreen;
+    p.text(title, x, y + 12, 32, true, theme::brand, 44, Align::Center, w, true);
+    float wheel = wheelDelta;
+    wheelDelta = 0;
+    pageScroll = std::clamp(pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, pageScrollMax - (h - 160)));
+    if (modRuntime) {
+        ModVNode node = modRuntime->renderDialog(modDialogId);
+        p.pushClip(x + 6, y + 70, w - 12, h - 150);
+        if (!node.type.empty()) {
+            float used = drawModVNode(*this, node, x + 20, y + 80 - pageScroll, w - 40, 24);
+            pageScrollMax = used + 90;
+        }
+        p.popClip();
+    }
+    Rect panel{x, y, w, h};
+    if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
 } // namespace gf

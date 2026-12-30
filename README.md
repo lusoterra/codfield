@@ -41,13 +41,17 @@ server in the Server menu.
   same bundle are extracted and executed in an embedded SpiderMonkey
   against a native implementation of the web `mods/api` surface
   (`modTools` with actions/queries/playerData over the same server
-  functions, signals/hooks, the jsx runtime, host components). Their
-  Bible pages render through the UI, battle event handlers wrap the
-  originals with their pictures, and sound overrides are honored.
-  Screen/view/button wiring is in progress; a mod whose segment fails
-  to load is skipped without breaking the game. The known interface
-  mods (dark mode, Open Melee rooms, replays, ...) also have polished
-  native reimplementations.
+  functions, signals/hooks with reactive effects, the jsx runtime, host
+  components, timers and document subscriptions). Mod screens route to a
+  native ModScreen (mode screens and `modTools.open`), Bible pages render
+  in the Bible, room/bar buttons draw at their native sites, battle event
+  handlers wrap the originals with their pictures, `after` view additions
+  hook into native draw sites (e.g. storm's Call button), dialogs render
+  through a generic native dialog (TextForm included), and sound overrides
+  are honored. A mod whose segment fails to load is skipped without
+  breaking the game. `wrap` view replacements are not wired yet; the
+  known interface mods also have polished native reimplementations as
+  fallback when no bundle is available.
 - **Screens:** Home, mode menu, Training room (trainee count and Apocalypse
   pickers), Settings (language, interface mods, volume, servers), the
   Bible/reference overlay, and the server dialog.

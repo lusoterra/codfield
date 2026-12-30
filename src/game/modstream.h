@@ -43,6 +43,11 @@ std::vector<std::pair<std::string, std::string>> collectRootCustomProperties(con
 // or an empty string when the mod has no client code in this bundle.
 std::string extractClientSegment(const std::string& js, const std::string& modId);
 
+// All of a mod's compiled chunks concatenated in bundle order (client.tsx
+// plus the helper modules it imports, which esbuild inlines as sibling
+// segments). Empty when the mod has no segments in this bundle.
+std::string extractModSegments(const std::string& js, const std::string& modId);
+
 // The variable holding the mod's exported client object in its segment
 // (`var client_defaultN = {...}`), or empty when not found.
 std::string clientExportVar(const std::string& segment);

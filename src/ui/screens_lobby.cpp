@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "ui/icons.h"
+#include "ui/modview.h"
 #include "ui/theme.h"
 
 #include <algorithm>
@@ -209,6 +210,9 @@ void drawLobby(App& app) {
         app.sendRoomAction("set-room-locked", pl, true);
       }
     }
+    by += bh + 9;
+    // Streamed mods' room buttons.
+    by += drawModRoomButtons(app, bx, by, bw);
   }
 
   // Shuffle + Start.
