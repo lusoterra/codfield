@@ -137,6 +137,12 @@ bool VkRenderer::createDevice() {
   if (vkCreateSampler(dev_, &si, nullptr, &sampler_) != VK_SUCCESS) {
     lastError = "sampler failed"; return false;
   }
+  si.minFilter = VK_FILTER_LINEAR;
+  si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  si.maxLod = 16.0f;
+  if (vkCreateSampler(dev_, &si, nullptr, &samplerMip_) != VK_SUCCESS) {
+    lastError = "sampler failed"; return false;
+  }
   return true;
 }
 
@@ -484,7 +490,7 @@ bool VkRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMem
 
 void VkRenderer::transitionImage(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
                                  VkAccessFlags srcAccess, VkAccessFlags dstAccess,
-                                 VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+                                 VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, uint32_t level) {
   VkImageMemoryBarrier b{};
   b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
   b.srcAccessMask = srcAccess;
@@ -494,25 +500,32 @@ void VkRenderer::transitionImage(VkCommandBuffer cmd, VkImage image, VkImageLayo
   b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image;
-  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1};
   vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
 
-Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format) {
+Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format, bool mipmapped) {
   Tex tex;
   tex.w = w; tex.h = h; tex.r8 = (bpp == 1);
+  tex.mipmapped = mipmapped;
+  if (mipmapped) {
+    int m = std::max(w, h);
+    tex.mipLevels = 1;
+    while ((m >> (int)tex.mipLevels) > 0) tex.mipLevels++;
+  }
   tex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkImageCreateInfo ii{};
   ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ii.imageType = VK_IMAGE_TYPE_2D;
   ii.format = format;
   ii.extent = {(uint32_t)w, (uint32_t)h, 1};
-  ii.mipLevels = 1;
+  ii.mipLevels = tex.mipLevels;
   ii.arrayLayers = 1;
   ii.samples = VK_SAMPLE_COUNT_1_BIT;
   ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+             (mipmapped ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
   ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   if (vkCreateImage(dev_, &ii, nullptr, &tex.image) != VK_SUCCESS) return kNoTexture;
@@ -546,7 +559,7 @@ Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format
     vi.components.b = VK_COMPONENT_SWIZZLE_R;
     vi.components.a = VK_COMPONENT_SWIZZLE_R;
   }
-  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, tex.mipLevels, 0, 1};
   auto failTex = [&]() {
     if (tex.view) vkDestroyImageView(dev_, tex.view, nullptr);
     if (tex.mem) vkFreeMemory(dev_, tex.mem, nullptr);
@@ -561,7 +574,7 @@ Texture VkRenderer::createTextureInternal(int w, int h, int bpp, VkFormat format
   dsai.descriptorSetCount = 1;
   dsai.pSetLayouts = &setLayout_;
   if (vkAllocateDescriptorSets(dev_, &dsai, &tex.set) != VK_SUCCESS) return failTex();
-  VkDescriptorImageInfo dii{sampler_, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo dii{mipmapped ? samplerMip_ : sampler_, tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkWriteDescriptorSet wd{};
   wd.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   wd.dstSet = tex.set;
@@ -647,6 +660,51 @@ void VkRenderer::flushUploads(uint32_t slot) {
                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
+  // Regenerate mip chains for touched mipmapped textures (the glyph atlas).
+  // Glyphs are rasterized at 4x and minified ~4x on screen; without mips the
+  // bilinear sampler point-samples that minification and text edges alias
+  // into jaggies. Blitting the halving chain here costs a third of an atlas
+  // copy per flush while glyphs are still loading.
+  {
+    Texture seen[8];
+    int nSeen = 0;
+    for (auto& up : uploads_) {
+      Tex& tex = textures_[up.tex];
+      if (!tex.mipmapped || tex.mipLevels < 2) continue;
+      bool dup = false;
+      for (int i = 0; i < nSeen; i++) if (seen[i] == up.tex) dup = true;
+      if (dup || nSeen >= 8) continue;
+      seen[nSeen++] = up.tex;
+      transitionImage(cmd, tex.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
+      int mw = tex.w, mh = tex.h;
+      for (uint32_t lvl = 1; lvl < tex.mipLevels; lvl++) {
+        int nw = std::max(1, mw / 2), nh = std::max(1, mh / 2);
+        transitionImage(cmd, tex.image,
+                        tex.mipsReady ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        tex.mipsReady ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        tex.mipsReady ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, lvl);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lvl - 1, 0, 1};
+        blit.srcOffsets[1] = {(int32_t)mw, (int32_t)mh, 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lvl, 0, 1};
+        blit.dstOffsets[1] = {(int32_t)nw, (int32_t)nh, 1};
+        vkCmdBlitImage(cmd, tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        transitionImage(cmd, tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, lvl - 1);
+        mw = nw; mh = nh;
+      }
+      transitionImage(cmd, tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, tex.mipLevels - 1);
+      tex.mipsReady = true;
+    }
+  }
   vkEndCommandBuffer(cmd);
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
@@ -680,7 +738,7 @@ Texture VkRenderer::createTextureRGBA(const uint8_t* rgba, int w, int h) {
 Texture VkRenderer::createGlyphAtlas(int size) {
   // No full-atlas clear: glyph uploads include a zero padding border, and quads
   // never sample outside their glyph rect plus that border.
-  return createTextureInternal(size, size, 1, VK_FORMAT_R8_UNORM);
+  return createTextureInternal(size, size, 1, VK_FORMAT_R8_UNORM, true);
 }
 
 void VkRenderer::updateTextureRGBA(Texture t, int x, int y, int w, int h, const uint8_t* rgba) {
@@ -968,6 +1026,7 @@ void VkRenderer::shutdown() {
   if (setLayout_) vkDestroyDescriptorSetLayout(dev_, setLayout_, nullptr);
   if (descPool_) vkDestroyDescriptorPool(dev_, descPool_, nullptr);
   if (sampler_) vkDestroySampler(dev_, sampler_, nullptr);
+  if (samplerMip_) vkDestroySampler(dev_, samplerMip_, nullptr);
   if (cmdPool_) vkDestroyCommandPool(dev_, cmdPool_, nullptr);
   for (auto& slot : slots_) {
     if (slot.semImageAvailable) vkDestroySemaphore(dev_, slot.semImageAvailable, nullptr);
