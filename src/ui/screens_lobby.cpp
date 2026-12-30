@@ -35,7 +35,7 @@ static void mainActionButton(App& app, const Rect& r, const std::string& label, 
   if (enabled) drawPressOverlay(app, r, 20);
 }
 
-void drawLobby(App& app) {
+static void drawLobbyNative(App& app) {
   auto& p = app.p;
   drawBackdropImage(app, "/images/screens/room.webp");
   const float BY = 30;
@@ -260,6 +260,28 @@ void drawLobby(App& app) {
       }
     }
   }
+}
+
+void drawLobby(App& app) {
+  // Streamed mods may wrap the lobby (e.g. tournament shows the cup
+  // bracket instead when a cup exists); the native lobby draws as
+  // Original inside the placeholder.
+  if (app.modRuntime && app.modRuntime->hasWrap("Lobby")) {
+    ojson props = ojson::object();
+    props["room"] = app.liteRoomJson();
+    ModVNode node = app.modRuntime->renderWrap("Lobby", props.dump());
+    if (!node.type.empty()) {
+      auto prev = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&app](float, float, float) {
+        drawLobbyNative(app);
+        return 660.0f;
+      };
+      drawModVNode(app, node, 0, 30, 1080, 24);
+      app.nativeViewDrawer = prev;
+      return;
+    }
+  }
+  drawLobbyNative(app);
 }
 
 void drawDuel(App& app) {

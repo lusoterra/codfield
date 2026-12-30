@@ -49,9 +49,10 @@ server in the Server menu.
   hook into native draw sites (e.g. storm's Call button), dialogs render
   through a generic native dialog (TextForm included), and sound overrides
   are honored. A mod whose segment fails to load is skipped without
-  breaking the game. `wrap` replacements hook the Matching and
-  FighterRow sites (the native component is passed as Original and
-  drawn in place); other view sites are pending. The known interface
+  breaking the game. `wrap` replacements hook the Matching, FighterRow,
+  Lobby, BattlePage, ResultAction and Shell sites (the native component
+  is passed as Original and drawn in place); the generic vnode layout
+  understands flex rows, wrapping rows and grids. The known interface
   mods also have polished native reimplementations as fallback when
   no bundle is available.
 - **Screens:** Home, mode menu, Training room (trainee count and Apocalypse

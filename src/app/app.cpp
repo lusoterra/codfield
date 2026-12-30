@@ -544,6 +544,9 @@ ojson App::liteBattleJson() {
     inner["aim"] = aimWrap;
     ojson command = ojson::object();
     command["value"] = inner;
+    ojson isOver = ojson::object();
+    isOver["value"] = battle && battle->isOver;
+    battleValue["isOver"] = isOver;
     // Web battle signals expose their fields directly as well as via .value
     // (moon-amulet reads command.phase); mirror them at the top level.
     command["phase"] = phaseObj;
@@ -566,6 +569,65 @@ ojson App::liteBattleJson() {
     fighters["alive"] = alive;
     battleValue["fighters"] = fighters;
     return battleValue;
+}
+
+ojson App::liteRoomJson() {
+    ojson j = ojson::object();
+    j["id"] = roomId;
+    j["page"] = bibleOpen ? "bible"
+                          : screen == Screen::Menu   ? "menu"
+                          : screen == Screen::Settings ? "settings"
+                          : screen == Screen::Home   ? "home"
+                          : screen == Screen::Battle ? "battle"
+                                                       : "room";
+    j["userName"] = config.userName;
+    j["userId"] = api.identity().uid;
+    {
+        std::string mkey = screen == Screen::ModScreen && !pendingModScreen.empty() ? pendingModScreen
+                           : roomMode.empty()                        ? data.currentMode()
+                                                                     : roomMode;
+        ojson modeObj = ojson::object();
+        modeObj["key"] = mkey;
+        const ModeInfo* mm = data.mode(mkey);
+        modeObj["index"] = mm ? mm->index : 0;
+        j["mode"] = modeObj;
+    }
+    ojson users = ojson::array();
+    for (auto& u : roomState.users) {
+        ojson e = ojson::object();
+        e["userId"] = u.id;
+        e["displayName"] = u.name;
+        e["name"] = u.name;
+        e["away"] = u.away;
+        users.push_back(e);
+    }
+    ojson usersWrap = ojson::object();
+    usersWrap["value"] = users;
+    j["users"] = usersWrap;
+    ojson chat = ojson::array();
+    for (auto& c : chatLog) {
+        ojson e = ojson::object();
+        e["sender"] = c.sender;
+        e["text"] = c.text;
+        e["team"] = c.team;
+        chat.push_back(e);
+    }
+    ojson chatWrap = ojson::object();
+    chatWrap["value"] = chat;
+    j["chat"] = chatWrap;
+    ojson modsWrap = ojson::object();
+    modsWrap["value"] = roomModsDoc.is_object() ? roomModsDoc : ojson::object();
+    j["mods"] = modsWrap;
+    ojson battleWrap = ojson::object();
+    if (!battle) {
+        // No battle yet: mods check room.battle.value for null
+        // (e.g. the starting-cards picker closes when a battle starts).
+        battleWrap["value"] = nullptr;
+    } else {
+        battleWrap["value"] = liteBattleJson();
+    }
+    j["battle"] = battleWrap;
+    return j;
 }
 
 void App::playModSound(const std::string& name) {
@@ -769,64 +831,7 @@ void App::fetchModBundle() {
             j["language"] = data.language();
             return j.dump();
         };
-        host.roomJson = [this]() {
-            ojson j = ojson::object();
-            j["id"] = roomId;
-            j["page"] = bibleOpen ? "bible"
-                                  : screen == Screen::Menu   ? "menu"
-                                  : screen == Screen::Settings ? "settings"
-                                  : screen == Screen::Home   ? "home"
-                                  : screen == Screen::Battle ? "battle"
-                                                               : "room";
-            j["userName"] = config.userName;
-            j["userId"] = api.identity().uid;
-            {
-                std::string mkey = screen == Screen::ModScreen && !pendingModScreen.empty() ? pendingModScreen
-                                   : roomMode.empty()                        ? data.currentMode()
-                                                                             : roomMode;
-                ojson modeObj = ojson::object();
-                modeObj["key"] = mkey;
-                const ModeInfo* mm = data.mode(mkey);
-                modeObj["index"] = mm ? mm->index : 0;
-                j["mode"] = modeObj;
-            }
-            ojson users = ojson::array();
-            for (auto& u : roomState.users) {
-                ojson e = ojson::object();
-                e["userId"] = u.id;
-                e["displayName"] = u.name;
-                e["name"] = u.name;
-                e["away"] = u.away;
-                users.push_back(e);
-            }
-            ojson usersWrap = ojson::object();
-            usersWrap["value"] = users;
-            j["users"] = usersWrap;
-            ojson chat = ojson::array();
-            for (auto& c : chatLog) {
-                ojson e = ojson::object();
-                e["sender"] = c.sender;
-                e["text"] = c.text;
-                e["team"] = c.team;
-                chat.push_back(e);
-            }
-            ojson chatWrap = ojson::object();
-            chatWrap["value"] = chat;
-            j["chat"] = chatWrap;
-            ojson modsWrap = ojson::object();
-            modsWrap["value"] = roomModsDoc.is_object() ? roomModsDoc : ojson::object();
-            j["mods"] = modsWrap;
-            ojson battleWrap = ojson::object();
-            if (!battle) {
-                // No battle yet: mods check room.battle.value for null
-                // (e.g. the starting-cards picker closes when a battle starts).
-                battleWrap["value"] = nullptr;
-            } else {
-                battleWrap["value"] = liteBattleJson();
-            }
-            j["battle"] = battleWrap;
-            return j.dump();
-        };
+        host.roomJson = [this]() { return liteRoomJson().dump(); };
         host.modeJson = [this]() {
             ojson j = ojson::object();
             std::string key = screen == Screen::ModScreen && !pendingModScreen.empty() ? pendingModScreen
@@ -2264,6 +2269,7 @@ void App::draw() {
     appliedThemeVersion = data.themeVersion();
     theme::applyModTheme(data);
   }
+  auto drawShellNative = [&]() {
   // The shell.
   p.rect(0, 0, 1080, 720, theme::bar);
 
@@ -2328,6 +2334,33 @@ void App::draw() {
     }
   }
   vk.endFrame();
+  };
+  if (modRuntime && modRuntime->hasWrap("Shell")) {
+    // Streamed mods may wrap the whole shell (replays swaps in a
+    // replay-battle view); the native shell draws as Original.
+    ojson props = ojson::object();
+    props["view"] = screen == Screen::Home     ? "home"
+                    : screen == Screen::Menu   ? "menu"
+                    : screen == Screen::Settings ? "settings"
+                    : screen == Screen::Battle ? "battle"
+                    : screen == Screen::Lobby || screen == Screen::Training || screen == Screen::Queue
+                        ? "room"
+                        : screen == Screen::Duel
+                            ? "duel"
+                            : "menu";
+    ModVNode node = modRuntime->renderWrap("Shell", props.dump());
+    if (!node.type.empty()) {
+      auto prev = nativeViewDrawer;
+      nativeViewDrawer = [&drawShellNative](float, float, float) {
+        drawShellNative();
+        return 720.0f;
+      };
+      drawModVNode(*this, node, 0, 0, 1080, 24);
+      nativeViewDrawer = prev;
+      return;
+    }
+  }
+  drawShellNative();
 }
 
 int App::run() {

@@ -151,6 +151,7 @@ class App {
   // wrapped vnode tree; set by the hook site for the duration of the draw.
   std::function<float(float x, float y, float w)> nativeViewDrawer;
   ojson liteBattleJson();
+  ojson liteRoomJson();
   ojson liteFighterJson(const FighterState& f);
   std::string pendingModScreenId, pendingModScreen, pendingModScreenProps;
   Screen modScreenReturn = Screen::Menu;

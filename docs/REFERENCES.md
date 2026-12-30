@@ -90,7 +90,8 @@ default on the official server until that lands.
   native implementation of the web `mods/api` surface (screens, Bible
   pages, battle event handlers, room/bar buttons, `after` additions and
   `wrap` replacements at the Matching/FighterRow sites, dialogs and
-  sound overrides work this way; other view sites are pending). The known
+  sound overrides work this way; `wrap` replacements hook the Matching,
+  FighterRow, Lobby, BattlePage, ResultAction and Shell sites). The known
   interface mods also have native reimplementations as fallback when no
   bundle is available.
 

@@ -25,13 +25,183 @@ float drawTextBlock(App& app, const std::string& text, float x, float y, float w
     return app.p.text(text, x, y, size, bold, color, lh, Align::Left, w, false, true);
 }
 
-float stackChildren(App& app, const ModVNode& node, float x, float y, float w, float fontSize) {
+
+struct LayoutInfo {
+    bool row = false;
+    bool wrap = false;
+    int gridCols = 0;
+    float gap = 6;
+};
+
+// Layout hints from the node's style prop (serialized by the expander) and
+// class names, covering the flex/grid patterns streamed mods use.
+LayoutInfo layoutOf(const ModVNode& node) {
+    LayoutInfo info;
+    auto sit = node.props.find("style__json");
+    if (sit != node.props.end()) {
+        try {
+            ojson st = ojson::parse(sit->second);
+            std::string display = st.value("display", std::string());
+            if (display == "flex") info.row = st.value("flexDirection", std::string("row")) != "column";
+            if (st.value("flexWrap", std::string()) == "wrap") info.wrap = true;
+            if (display == "grid") {
+                std::string cols = st.value("gridTemplateColumns", std::string());
+                if (cols.rfind("repeat(", 0) == 0) {
+                    int n = atoi(cols.substr(7).c_str());
+                    info.gridCols = n > 0 ? n : 4;
+                } else if (!cols.empty()) {
+                    int n = 0;
+                    bool inTok = false;
+                    for (char c : cols) {
+                        if (c == ' ' || c == '\t') inTok = false;
+                        else if (!inTok) { n++; inTok = true; }
+                    }
+                    info.gridCols = std::max(1, n);
+                } else {
+                    info.gridCols = 4;
+                }
+            }
+            if (st.contains("gap")) {
+                if (st["gap"].is_number()) info.gap = (float)st["gap"].get<double>();
+                else if (st["gap"].is_string()) info.gap = std::max(0.0f, strtof(st["gap"].get<std::string>().c_str(), nullptr));
+            }
+            if (info.row || info.gridCols > 0) return info;
+        } catch (...) {
+        }
+    }
+    auto cit = node.props.find("class");
+    if (cit != node.props.end()) {
+        std::string cls = cit->second;
+        size_t i = 0;
+        while (i <= cls.size()) {
+            size_t j = cls.find(' ', i);
+            std::string tok = cls.substr(i, j == std::string::npos ? std::string::npos : j - i);
+            if (tok.find("grid") != std::string::npos) info.gridCols = 4;
+            else if (tok.find("hand") != std::string::npos || tok.find("category") != std::string::npos) {
+                info.row = true;
+                info.wrap = true;
+            } else if (tok.find("row") != std::string::npos || tok.find("round") != std::string::npos || tok == "picker-top" ||
+                       tok.find("controls") != std::string::npos || tok.find("actions") != std::string::npos)
+                info.row = true;
+            if (j == std::string::npos) break;
+            i = j + 1;
+        }
+    }
+    return info;
+}
+
+float preferredWidth(App& app, const ModVNode& node, float fontSize);
+
+float preferredWidth(App& app, const ModVNode& node, float fontSize) {
+    const std::string& t = node.type;
+    if (t == "#text") return app.p.measure(node.text, fontSize, false);
+    if (t == "img") {
+        auto it = node.props.find("width");
+        if (it != node.props.end()) {
+            float v = strtof(it->second.c_str(), nullptr);
+            if (v > 0) return v;
+        }
+        return 72;
+    }
+    if (t == "Button" || t == "RoomButton" || t == "BarButton") {
+        std::string label = subtreeText(node);
+        if (label.empty()) {
+            auto lit = node.props.find("label");
+            if (lit != node.props.end()) label = lit->second;
+        }
+        float tw = label.empty() ? 0 : app.p.measure(label, fontSize, true);
+        float imgW = 0;
+        for (auto& c : node.children)
+            if (c.type == "img") imgW += 76;
+        return std::clamp(tw + 32 + imgW, 56.0f, 420.0f);
+    }
+    if (t == "h1" || t == "h2" || t == "h3" || t == "h4" || t == "h5" || t == "h6") {
+        float size = t == "h1" ? 44 : t == "h2" ? 36 : t == "h3" ? 30 : t == "h4" ? 26 : 24;
+        return app.p.measure(subtreeText(node), size, true);
+    }
+    if (t == "p" || t == "b" || t == "strong") return app.p.measure(subtreeText(node), fontSize, t != "p");
+    if (t == "small") return app.p.measure(subtreeText(node), fontSize * 0.8f, false);
+    if (t == "span" || t == "a" || t == "Fit" || t == "i" || t == "em" || t == "u")
+        return app.p.measure(subtreeText(node), fontSize, false);
+    if (t == "ItemBubble") return 260;
+    if (t == "input" || t == "select") return 220;
+    if (t == "TextForm") return 420;
+    if (t.rfind("view:", 0) == 0) return 340;
+    LayoutInfo lay = layoutOf(node);
+    if (lay.row || lay.gridCols > 0) {
+        float sum = 0;
+        for (auto& c : node.children) sum += preferredWidth(app, c, fontSize) + lay.gap;
+        return std::min(900.0f, sum);
+    }
+    float m = 0;
+    for (auto& c : node.children) m = std::max(m, preferredWidth(app, c, fontSize));
+    return m;
+}
+
+float layoutChildren(App& app, const ModVNode& node, float x, float y, float w, float fontSize) {
+    LayoutInfo lay = layoutOf(node);
+    if (lay.gridCols > 0 && !node.children.empty()) {
+        float gap = lay.gap;
+        float cellW = std::max(10.0f, (w - gap * (lay.gridCols - 1)) / lay.gridCols);
+        float cy = y;
+        size_t i = 0;
+        while (i < node.children.size()) {
+            float rowH = 0;
+            float cx = x;
+            for (int c = 0; c < lay.gridCols && i < node.children.size(); c++, i++) {
+                rowH = std::max(rowH, drawModVNode(app, node.children[i], cx, cy, cellW, fontSize));
+                cx += cellW + gap;
+            }
+            cy += rowH + gap;
+        }
+        return cy - y - gap;
+    }
+    if (lay.row && !node.children.empty()) {
+        float gap = lay.gap;
+        std::vector<float> widths;
+        float sum = 0;
+        for (auto& c : node.children) {
+            float pw = preferredWidth(app, c, fontSize);
+            widths.push_back(pw);
+            sum += pw;
+        }
+        if (!lay.wrap) {
+            float total = sum + gap * (float)(widths.size() - 1);
+            if (total > w && sum > 0) {
+                float avail = std::max(10.0f, w - gap * (float)(widths.size() - 1));
+                for (auto& pw : widths) pw = std::max(28.0f, pw * avail / sum);
+            }
+            float cx = x;
+            float mh = 0;
+            for (size_t i = 0; i < widths.size(); i++) {
+                mh = std::max(mh, drawModVNode(app, node.children[i], cx, y, widths[i], fontSize));
+                cx += widths[i] + gap;
+            }
+            return mh;
+        }
+        float cy = y, cx = x, lineH = 0;
+        for (size_t i = 0; i < widths.size(); i++) {
+            float pw = std::min(widths[i], w);
+            if (cx > x && cx + pw > x + w) {
+                cy += lineH + gap;
+                cx = x;
+                lineH = 0;
+            }
+            lineH = std::max(lineH, drawModVNode(app, node.children[i], cx, cy, pw, fontSize));
+            cx += pw + gap;
+        }
+        return (cy - y) + lineH;
+    }
     float cy = y;
     for (auto& c : node.children) {
         cy += drawModVNode(app, c, x, cy, w, fontSize);
         cy += 6;
     }
     return cy - y;
+}
+
+float stackChildren(App& app, const ModVNode& node, float x, float y, float w, float fontSize) {
+    return layoutChildren(app, node, x, y, w, fontSize);
 }
 
 bool isDisabled(const ModVNode& node) {

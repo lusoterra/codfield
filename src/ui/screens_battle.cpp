@@ -1044,15 +1044,39 @@ static void drawCommandUi(App& app, Battle& b) {
   }
   // Result action.
   if (b.isOver) {
-    bool isQueue = b.modeIndex == 2;
-    if (!isQueue) {
+    auto drawNativeResult = [&]() {
+      if (b.modeIndex == 2) return;
       Rect rr{HALF - 240, BY + 340, 480, 90};
       // main-action style
       p.rect(rr.x, rr.y, rr.w, rr.h, theme::creamYellow, 20, 4, theme::tan);
       p.text(app.data.game("resetGame"), rr.x + 6, rr.y, 60, true, theme::text, 90, Align::Center, rr.w - 12, true);
       drawPressOverlay(app, rr, 20);
       if (app.clicked(rr)) app.resetGame();
+    };
+    bool handled = false;
+    if (app.modRuntime) {
+      // Streamed mods wrap/extend the result actions (tournament's
+      // ready/rematch buttons, replays' save actions); the native
+      // Finish Battle button draws as Original inside the placeholder.
+      ojson props = ojson::object();
+      props["battle"] = app.liteBattleJson();
+      ModVNode node;
+      if (app.modRuntime->hasWrap("ResultAction"))
+        node = app.modRuntime->renderWrap("ResultAction", props.dump());
+      else
+        node = app.modRuntime->renderAdded("ResultAction", props.dump());
+      if (!node.type.empty()) {
+        auto prevDrawer = app.nativeViewDrawer;
+        app.nativeViewDrawer = [&drawNativeResult](float, float, float) {
+          drawNativeResult();
+          return 90.0f;
+        };
+        drawModVNode(app, node, HALF - 240, BY + 340, 480, 24);
+        app.nativeViewDrawer = prevDrawer;
+        handled = true;
+      }
     }
+    if (!handled) drawNativeResult();
   }
   // Streamed mods' view additions after the command view (e.g. storm's
   // Call button, which checks the mode and attack phase itself).
@@ -1077,7 +1101,7 @@ static void drawCommandUi(App& app, Battle& b) {
 
 // ---------------------------------------------------------------- main draw
 
-void drawBattleScreen(App& app) {
+static void drawBattleScreenNative(App& app) {
   auto& p = app.p;
   if (!app.battle) {
     drawBackdropImage(app, "/images/screens/room.webp");
@@ -1123,6 +1147,27 @@ void drawBattleScreen(App& app) {
     drawPressOverlay(app, save, 12);
     if (app.clicked(save)) app.saveReplayToFile();
   }
+}
+
+void drawBattleScreen(App& app) {
+  // Streamed mods may wrap the battle page (tournament registers a
+  // back-button handler there); the native page draws as Original.
+  if (app.battle && app.modRuntime && app.modRuntime->hasWrap("BattlePage")) {
+    ojson props = ojson::object();
+    props["battle"] = app.liteBattleJson();
+    ModVNode node = app.modRuntime->renderWrap("BattlePage", props.dump());
+    if (!node.type.empty()) {
+      auto prev = app.nativeViewDrawer;
+      app.nativeViewDrawer = [&app](float, float, float) {
+        drawBattleScreenNative(app);
+        return 660.0f;
+      };
+      drawModVNode(app, node, 0, 30, 1080, 24);
+      app.nativeViewDrawer = prev;
+      return;
+    }
+  }
+  drawBattleScreenNative(app);
 }
 
 } // namespace gf
