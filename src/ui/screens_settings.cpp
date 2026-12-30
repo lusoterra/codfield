@@ -25,7 +25,27 @@ void drawSettings(App& app) {
     p.rect(sel.x + sel.w - 28, sel.y + 16, 14, 8, theme::olive, 2);
     drawPressOverlay(app, sel, 5);
     if (app.clicked(sel)) { app.play("click"); app.openDialog(Dialog::Language); }
-    y += 40 + 40;
+    y += 40 + 20;
+  }
+
+  // Window position: the 1080x720 frame centered in the window (default),
+  // or anchored to the top like the web client's stage. Applies instantly.
+  {
+    p.text(app.data.nativeText("settings.windowPosition"), 390, y, 22, true, theme::olive, 40);
+    auto seg = [&](float sx, const std::string& label, bool on, bool value) {
+      Rect r{sx, y, 140, 40};
+      p.rect(r.x, r.y, r.w, r.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
+      p.text(label, r.x + 6, r.y, 21, true, on ? theme::brand : theme::gray, 40, Align::Center, r.w - 12, true);
+      drawPressOverlay(app, r, 8);
+      if (app.clicked(r) && app.config.windowAtTop != value) {
+        app.play("click");
+        app.config.windowAtTop = value;
+        app.saveConfig();
+      }
+    };
+    seg(590, app.data.nativeText("settings.windowCenter"), !app.config.windowAtTop, false);
+    seg(742, app.data.nativeText("settings.windowTop"), app.config.windowAtTop, true);
+    y += 40 + 20;
   }
 
   // Grid of action buttons: 700 wide, two columns, gap 20.

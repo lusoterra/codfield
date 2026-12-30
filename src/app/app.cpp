@@ -1725,7 +1725,7 @@ void App::drawBottomBar() {
 // Shared by drawing and mouse mapping so they can never disagree. The CSS
 // scale is clamped to a small positive range: minimized/zero-size windows
 // must not produce a zero or negative transform.
-static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float& scale, float& ox, float& oy, float* dprOut = nullptr) {
+static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float& scale, float& ox, float& oy, float* dprOut = nullptr, bool topAlign = false) {
   int wpt = 1, hpt = 1;
   SDL_GetWindowSize(window, &wpt, &hpt);
   SDL_GetWindowSizeInPixels(window, &pxW, &pxH);
@@ -1734,7 +1734,9 @@ static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float&
   float cssScale = std::min({1.0f, std::max(0.05f, (float)(wpt - 16) / 1080.0f), std::max(0.05f, (float)(hpt - 16) / 720.0f)});
   scale = cssScale * dpr;
   ox = (pxW - 1080.0f * scale) * 0.5f;
-  oy = (pxH - 720.0f * scale) * 0.5f;
+  // Centered by default; optionally anchored to the top like the web
+  // client's stage (horizontally centered, flush with the top).
+  oy = topAlign ? 0.0f : (pxH - 720.0f * scale) * 0.5f;
 }
 
 void App::draw() {
@@ -1753,7 +1755,7 @@ void App::draw() {
     return;
   }
 
-  computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY);
+  computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY, nullptr, config.windowAtTop);
 
   if (bibleOpen && dialog != Dialog::None) closeDialog();
   hoverPointer = false;
@@ -2061,7 +2063,7 @@ int App::run() {
     mouseDown = (buttons & SDL_BUTTON_LMASK) != 0;
     {
       float dpr = 1.0f;
-      computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY, &dpr);
+      computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY, &dpr, config.windowAtTop);
       float mpx = mwx * dpr, mpy = mwy * dpr;
       mx = (mpx - frameOriginX) / std::max(0.0001f, frameScale);
       my = (mpy - frameOriginY) / std::max(0.0001f, frameScale);

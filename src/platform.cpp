@@ -73,6 +73,7 @@ Config loadConfig() {
   cfg.roomPassword = getStr("roomPassword", "");
   cfg.volume = (int)std::clamp<long long>(getInt("volume", 50), 0, 100);
   cfg.muted = getBool("isMute", false);
+  cfg.windowAtTop = getBool("windowAtTop", false);
   cfg.trainingPlayerCount = (int)getInt("trainingPlayerCount", 0);
   cfg.trainingTiebreakGF = (int)getInt("trainingTiebreakGF", -1);
   cfg.lastMode = getStr("lastMode", "");
@@ -100,6 +101,7 @@ bool saveConfigFile(const Config& cfg) {
   if (!cfg.roomPassword.empty()) j["roomPassword"] = cfg.roomPassword; else j.erase("roomPassword");
   j["volume"] = cfg.volume;
   if (cfg.muted) j["isMute"] = true; else j.erase("isMute");
+  if (cfg.windowAtTop) j["windowAtTop"] = true; else j.erase("windowAtTop");
   if (cfg.trainingPlayerCount) j["trainingPlayerCount"] = cfg.trainingPlayerCount; else j.erase("trainingPlayerCount");
   if (cfg.trainingTiebreakGF >= 0) j["trainingTiebreakGF"] = cfg.trainingTiebreakGF; else j.erase("trainingTiebreakGF");
   if (!cfg.lastMode.empty()) j["lastMode"] = cfg.lastMode; else j.erase("lastMode");

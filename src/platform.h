@@ -24,6 +24,7 @@ struct Config {
   std::string roomPassword; // last Hidden Melee password, prefilled like the web client
   int volume = 50;
   bool muted = false;
+  bool windowAtTop = false; // false = frame centered in the window (default)
   int trainingPlayerCount = 0;    // 0 = not set (use rule minimum)
   int trainingTiebreakGF = -1;    // -1 = none
   std::string lastMode;
