@@ -9,10 +9,10 @@ namespace gf {
 void drawPressOverlay(App& app, const Rect& r, float radius) {
   if (!app.hover(r)) return;
   app.hoverPointer = true; // hand cursor over clickable elements, like the web client
-  // On the release frame the click fires this same frame; drawing the light
-  // hover tint for that single frame made every button flash on click.
-  if (app.mouseUpThisFrame) return;
-  if (app.mouseDown) app.p.rect(r.x, r.y, r.w, r.h, Color(0, 0, 0, 0.25f), radius);
+  // Keep the pressed (dark) tint on the release frame too: the click
+  // fires this same frame, and switching to the light hover tint (or
+  // dropping the overlay) for that one frame made every button flash.
+  if (app.mouseDown || app.mouseUpThisFrame) app.p.rect(r.x, r.y, r.w, r.h, Color(0, 0, 0, 0.25f), radius);
   else app.p.rect(r.x, r.y, r.w, r.h, Color(1, 1, 1, 0.25f), radius);
 }
 
