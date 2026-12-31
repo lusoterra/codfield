@@ -279,6 +279,9 @@ const page = __signal({ name: "menu" });
 const dialog = __signal(null);
 const bibleOpen = __signal(false);
 const layout = __signal("desktop");
+const GameModeTraining = { index: 0, key: "training" };
+const GameModePrivate = { index: 1, key: "private" };
+const GameModeDuel = { index: 2, key: "duel" };
 // Room objects arrive as plain JSON; the web Room class also carries
 // isAway/nameOf helpers that streamed clients call directly.
 function __shimRoom(r) {
@@ -1062,6 +1065,7 @@ const std::set<std::string>& canonicalNames() {
         "useCallback", "useRef", "h", "__h", "__signal", "__computed", "__effect", "__untracked",
         "modTools", "after", "before", "wrap", "Button", "Fit", "RoomButton", "BarButton", "Stage",
         "StatBar", "ChatLog", "ItemBubble", "layout", "dialog", "bibleOpen", "getFirebaseUserId",
+        "GameModeTraining", "GameModePrivate", "GameModeDuel",
         "subscribeToFirestoreDocument", "firestoreDocument", "toInteropObject",
         "TextForm", "Icon", "ms", "paced", "playSound", "sounds", "state", "room", "mode", "page",
         "userName", "closeDialog", "createRoom", "openDialog", "openMode", "originalModes",
