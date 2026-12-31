@@ -44,7 +44,9 @@ std::string App::exportAccountJson() {
   j["token"] = id.token;
   if (!id.refresh.empty()) j["refresh"] = id.refresh;
   if (id.expiresAt) j["expiresAt"] = id.expiresAt;
-  return j.dump(2);
+  // Compact single-line JSON: the Copy account dialog shows it in a
+  // one-line selectable field, and import parses either form.
+  return j.dump();
 }
 
 bool App::applyAccountJson(const std::string& text) {
@@ -2084,6 +2086,35 @@ void App::drawDialogImportAccount() {
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
+void App::drawDialogCopyAccount() {
+  float w = 720, h = 280;
+  float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text(data.nativeText("settings.copyAccount"), x, y + 16, 40, true, theme::brand, 54, Align::Center, w);
+  // The account string itself, in a selectable field: double-click
+  // selects it all, Ctrl+C copies the selection. The button below
+  // copies everything in one go.
+  Rect field{x + 30, y + 86, w - 60, 44};
+  textField(*this, "account.copy", field, accountCopyText, 8192, 20, theme::input, theme::olive, false, false, "",
+            true);
+  p.text(data.nativeText("settings.copyAccountHint"), x + 30, y + 138, 20, false, theme::text, 28, Align::Left,
+         w - 60, false, true);
+  Rect copy{x + 30, y + 190, 200, 48};
+  p.rect(copy.x, copy.y, copy.w, copy.h, theme::brandBlue, 8);
+  p.text(data.nativeText("settings.copyAccount"), copy.x, copy.y, 24, true, theme::mint, copy.h, Align::Center, copy.w, true);
+  drawPressOverlay(*this, copy, 8);
+  if (clicked(copy)) {
+    if (SDL_SetClipboardText(accountCopyText.c_str())) showToast(data.nativeText("settings.accountCopied"), 2.5);
+  }
+  Rect close{x + w - 230, y + 190, 200, 48};
+  p.rect(close.x, close.y, close.w, close.h, theme::brand, 8);
+  p.text(data.nativeText("server.close"), close.x, close.y, 24, true, theme::mint, close.h, Align::Center, close.w, true);
+  drawPressOverlay(*this, close, 8);
+  if (clicked(close)) { play("click"); closeDialog(); return; }
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
 void App::drawDialogKickUser() {
   float w = 480, h = 300;
   float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
@@ -2293,6 +2324,7 @@ void App::drawDialogs() {
     case Dialog::Abandon: drawDialogAbandon(); break;
     case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
     case Dialog::ImportAccount: drawDialogImportAccount(); break;
+    case Dialog::CopyAccount: drawDialogCopyAccount(); break;
     case Dialog::PrivateRoom: drawDialogPrivateRoom(); break;
     case Dialog::OpenRoomName: drawDialogOpenRoom(); break;
     case Dialog::RoomMods: drawDialogRoomMods(); break;
@@ -2540,6 +2572,7 @@ void App::draw() {
     // A failed frame must still consume this frame's transient input, or a
     // held Backspace/Enter/click would replay against later frames.
     prevMouseDown = mouseDown;
+    mouseClickCount = 0;
     mouseUpThisFrame = false;
     rightUpThisFrame = false;
     dialogJustOpened = false;
@@ -2612,6 +2645,7 @@ void App::draw() {
   }
 
   prevMouseDown = mouseDown;
+  mouseClickCount = 0;
   mouseUpThisFrame = false;
   rightUpThisFrame = false;
   dialogJustOpened = false;
@@ -2675,6 +2709,9 @@ int App::run() {
           break;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
           running = false;
+          break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+          if (ev.button.button == SDL_BUTTON_LEFT) mouseClickCount = (int)ev.button.clicks;
           break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
           if (ev.button.button == SDL_BUTTON_LEFT) mouseUpThisFrame = true;

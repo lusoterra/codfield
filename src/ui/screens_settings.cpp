@@ -95,7 +95,10 @@ void drawSettings(App& app) {
   y += 40 + 20;
   action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.copyAccount"), [&app] {
     if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
-    if (SDL_SetClipboardText(app.exportAccountJson().c_str())) app.showToast(app.data.nativeText("settings.accountCopied"), 2.5);
+    // Show the string first (selectable, Ctrl+C) instead of copying
+    // blind: the user can see exactly what lands on the clipboard.
+    app.accountCopyText = app.exportAccountJson();
+    app.openDialog(Dialog::CopyAccount);
   });
   action(Rect{gx + 360, y, 340, 40}, app.data.nativeText("settings.exportAccount"), [&app] {
     if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }

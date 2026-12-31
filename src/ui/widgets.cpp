@@ -78,7 +78,8 @@ void drawBackdropImage(App& app, const std::string& imagePath) {
 }
 
 bool textField(App& app, const std::string& id, const Rect& r, std::string& value, size_t maxLen, float fontSize,
-               const Color& bg, const Color& edge, bool centered, bool shadowed, const std::string& placeholder) {
+               const Color& bg, const Color& edge, bool centered, bool shadowed, const std::string& placeholder,
+               bool selectAllOnDoubleClick) {
   (void)shadowed;
   bool active = app.activeFieldId == id && app.activeBuffer == &value;
   auto& p = app.p;
@@ -135,17 +136,42 @@ bool textField(App& app, const std::string& id, const Rect& r, std::string& valu
       active = true;
     }
     int cp = cpIndexAtX(app.mx);
+    bool doubleClicked = app.mouseClickCount >= 2 && !app.fieldDragging;
     if (!app.fieldDragging) {
       // Fresh press: place the caret here (extending an existing selection
-      // only when Shift is held).
-      if (!shiftHeld || app.selAnchorPos < 0) app.selAnchorPos = cp;
+      // only when Shift is held). A double-click selects the word under
+      // the pointer - or everything, for fields flagged with
+      // selectAllOnDoubleClick (the Copy account string).
+      if (doubleClicked && selectAllOnDoubleClick) {
+        app.selAnchorPos = 0;
+        app.caretPos = cpCount;
+        app.fieldSelLocked = true;
+      } else if (doubleClicked && cpCount > 0) {
+        auto isWord = [](const std::string& ch) {
+          if (ch.size() != 1) return true; // non-ASCII codepoints count as word chars
+          unsigned char c = (unsigned char)ch[0];
+          return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '.' || c == '-';
+        };
+        int at = std::min(cp, cpCount - 1);
+        if (!isWord(chars[(size_t)at])) at = std::max(0, at - 1);
+        int lo = at, hi = at;
+        while (lo > 0 && isWord(chars[(size_t)lo - 1])) lo--;
+        while (hi < cpCount && isWord(chars[(size_t)hi])) hi++;
+        app.selAnchorPos = lo;
+        app.caretPos = hi;
+        app.fieldSelLocked = true;
+      } else {
+        if (!shiftHeld || app.selAnchorPos < 0) app.selAnchorPos = cp;
+        app.caretPos = cp;
+      }
       app.fieldDragging = true;
+    } else if (!app.fieldSelLocked) {
+      app.caretPos = cp;
     }
-    app.caretPos = cp;
-  } else if (active && app.fieldDragging && app.mouseDown) {
+  } else if (active && app.fieldDragging && app.mouseDown && !app.fieldSelLocked) {
     app.caretPos = cpIndexAtX(app.mx);
   }
-  if (active && app.mouseUpThisFrame) app.fieldDragging = false;
+  if (active && app.mouseUpThisFrame) { app.fieldDragging = false; app.fieldSelLocked = false; }
   if (!active && app.activeBuffer == &value) app.fieldDragging = false;
 
   p.rect(r.x, r.y, r.w, r.h, bg, centered ? 0 : 5, centered ? 0 : 2, edge);

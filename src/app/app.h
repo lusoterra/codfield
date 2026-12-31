@@ -32,6 +32,7 @@ enum class Dialog {
   Language,
   DeleteAccount,
   ImportAccount,
+  CopyAccount,
   PrivateRoom,
   RoomMods,
   KickUser,
@@ -86,6 +87,7 @@ class App {
   // Input (design coordinates).
   float mx = 0, my = 0;
   bool mouseDown = false;
+  int mouseClickCount = 0; // SDL click count of this frame's press (2 = double-click)
   bool mouseUpThisFrame = false;
   bool mouseClicked = false; // mouseUp over the same widget? checked via widgets
   bool rightUpThisFrame = false;
@@ -109,6 +111,7 @@ class App {
   int caretPos = -1;     // caret as codepoint index into activeBuffer (-1 = end)
   int selAnchorPos = -1; // selection anchor codepoint index (-1 = no selection)
   bool fieldDragging = false; // mouse held down in the active field (dragging caret/selection)
+  bool fieldSelLocked = false; // double-click selection held until mouse release
   size_t activeMaxLen = 64;
   std::function<void()> activeSubmit;
 
@@ -256,6 +259,7 @@ class App {
   std::string serverNameInput;
   std::string serverUrlInput;
   std::string accountImportInput;
+  std::string accountCopyText; // shown (selectable) in the Copy account dialog
   std::string addServerError;
   bool hasPendingRestore = false;
   bool pendingEnter = false;
@@ -368,6 +372,7 @@ class App {
   void drawDialogAbandon();
   void drawDialogDeleteAccount();
   void drawDialogImportAccount();
+  void drawDialogCopyAccount();
   void drawDialogPrivateRoom();
   void drawDialogOpenRoom();
   void drawDialogRoomMods();
@@ -397,7 +402,8 @@ void drawModScreen(App& app);
 void drawPressOverlay(App& app, const Rect& r, float radius);
 bool textField(App& app, const std::string& id, const Rect& r, std::string& value, size_t maxLen = 64,
                float fontSize = 25, const Color& bg = Color::hex(0xeeffaa), const Color& edge = Color::hex(0x889955),
-               bool centered = false, bool shadowed = false, const std::string& placeholder = "");
+               bool centered = false, bool shadowed = false, const std::string& placeholder = "",
+               bool selectAllOnDoubleClick = false);
 void drawPanel(App& app, const Rect& r, const Color& bg, float radius, float border, const Color& borderColor);
 // Clamps scroll to 0..maxScroll, draws a draggable scrollbar in track
 // (whose height is the viewport height; nothing is drawn when maxScroll
