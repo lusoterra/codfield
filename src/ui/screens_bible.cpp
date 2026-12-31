@@ -391,7 +391,10 @@ void drawBible(App& app) {
       app.biblePage = (int)i;
       app.bibleScroll = 0;
       app.wheelDelta = 0;
-      return;
+      // No return: fall through so the new page's content is drawn in this
+      // same frame. Returning here presented one blank frame (background +
+      // index only), which read as the page icons blinking on every switch.
+      // The click itself is in the index column, clear of the content area.
     }
     iy += h + 5;
     prevLarge = large;
