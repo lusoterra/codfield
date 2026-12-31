@@ -197,34 +197,31 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
   float asc = text_->ascent(physSize, bold) / scale_;
   float desc = text_->descent(physSize, bold) / scale_;
   float baseline = y + (lh - (asc + desc)) * 0.5f + asc;
-  glyphScratch_.clear();
-  float width = text_->shape(line, physSize, bold, glyphScratch_) / scale_;
-  const std::vector<TextGlyph>& glyphs = glyphScratch_;
+  float width = 0;
+  if (align != Align::Left) width = text_->measure(line, physSize, bold) / scale_;
   float startX = x;
   if (align == Align::Center) startX = x + (boxW - width) * 0.5f;
   else if (align == Align::Right) startX = x + boxW - width;
 
-  // Glyphs are rasterized supersampled at fractional pen positions (like a
-  // browser). Do not snap glyphs to whole pixels: rounding each glyph
-  // independently destroys fractional advances and kerning, making letter
-  // spacing uneven. The shader gamma-corrects coverage (mode 3). The light
-  // comparison modes use plain coverage (mode 4), and light-snap rounds the
-  // quad origin to whole device pixels to show what snapping costs.
-  bool plain = text_->plainCoverage();
-  bool snap = text_->snapGlyphs();
+  // Absolute origin matters: the text engine rasterizes each outline at its
+  // actual device-pixel phase and returns integer-positioned quads. Advances
+  // and kerning stay fractional, but no bitmap is resampled or snapped after
+  // rasterization.
   float pxOrigin = originX_ + startX * scale_;
   float pyBaseline = originY_ + baseline * scale_;
+  glyphScratch_.clear();
+  float shapedWidth = text_->shape(line, physSize, bold, pxOrigin, pyBaseline, glyphScratch_) / scale_;
+  if (align == Align::Left) width = shapedWidth;
+  const std::vector<TextGlyph>& glyphs = glyphScratch_;
   for (auto& g : glyphs) {
     Vertex v[6];
     auto set = [&](Vertex& a, float px, float py, float u, float vv) {
       a = Vertex{};
       a.x = px; a.y = py; a.u = u; a.v = vv;
       a.r = color.r; a.g = color.g; a.b = color.b; a.a = color.a;
-      a.mode = plain ? 4.0f : 3.0f;
+      a.mode = 3.0f;
     };
-    float x0 = pxOrigin + g.x;
-    float y0 = pyBaseline + g.y;
-    if (snap) { x0 = std::round(x0); y0 = std::round(y0); }
+    float x0 = g.x, y0 = g.y;
     float x1 = x0 + g.w, y1 = y0 + g.h;
     set(v[0], x0, y0, g.u0, g.v0);
     set(v[1], x1, y0, g.u1, g.v0);

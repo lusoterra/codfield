@@ -40,22 +40,10 @@ void main() {
     float s = max(params.w, 0.5);
     float a = 1.0 - smoothstep(-s, s, d);
     outColor = vec4(color.rgb, color.a * a);
-  } else if (params.x < 3.5) {
-    // Text: glyph coverage is linear-light area coverage, but blending here
-    // happens between sRGB-encoded colors. Gamma-lifting the coverage
-    // approximates linear blending and keeps stems at browser weight
-    // instead of looking thin and washed out. The contrast steepening
-    // around 0.5 then narrows the ramp left by mip prefiltering plus
-    // bilinear sampling back to about one pixel, without moving the
-    // 0.5 crossing that sets stem weight.
-    float c = texture(tex, uv).r;
-    float a = pow(clamp(c, 0.0, 1.0), 0.5);
-    a = clamp((a - 0.5) * 1.6 + 0.5, 0.0, 1.0);
-    outColor = vec4(color.rgb, color.a * a);
   } else {
-    // Text, 1:1 light-hinted comparison mode: raw coverage as alpha, no
-    // mask gamma and no steepening (exactly what SDL_ttf-style rendering
-    // would composite in sRGB space).
+    // Text: native-resolution grayscale coverage, composited unchanged.
+    // Glyph outlines were already rasterized at their device-pixel phase;
+    // filtering or reshaping coverage here would only blur or distort them.
     float c = texture(tex, uv).r;
     outColor = vec4(color.rgb, color.a * c);
   }

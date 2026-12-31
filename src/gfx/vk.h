@@ -73,9 +73,6 @@ class VkRenderer {
     VkDescriptorSet set = VK_NULL_HANDLE;
     int w = 0, h = 0;
     bool r8 = false;
-    bool mipmapped = false;
-    uint32_t mipLevels = 1;
-    bool mipsReady = false; // levels above 0 hold generated data (not UNDEFINED)
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
   };
 
@@ -104,7 +101,7 @@ class VkRenderer {
   // Recreates a frame slot's fence in signaled state after a begin/submit
   // failure left it unsignaled, so the next vkWaitForFences cannot hang forever.
   void resetFenceSignaled(uint32_t slot);
-  Texture createTextureInternal(int w, int h, int bytesPerPixel, VkFormat format, bool mipmapped = false);
+  Texture createTextureInternal(int w, int h, int bytesPerPixel, VkFormat format);
   void queueUpload(Texture t, int x, int y, int w, int h, const void* data, size_t size);
   std::vector<PendingUpload> uploads_;
   std::vector<VkDeviceSize> uploadOffsets_;
@@ -148,7 +145,6 @@ class VkRenderer {
   VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
   VkSampler sampler_ = VK_NULL_HANDLE;
-  VkSampler samplerMip_ = VK_NULL_HANDLE; // trilinear, for the glyph atlas
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkCommandPool cmdPool_ = VK_NULL_HANDLE;
   std::vector<VkCommandBuffer> cmdBufs_;

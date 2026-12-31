@@ -2778,8 +2778,8 @@ void App::draw() {
         frameScale != lastScale) {
       float dpr = winPxW > 0 && ptsW > 0 ? (float)winPxW / (float)ptsW : 1.0f;
       fprintf(stderr,
-              "text-debug: window %dx%d pts, %dx%d px (dpr %.3f), swapchain %ux%u, stage scale %.4f, mode %s\n",
-              ptsW, ptsH, winPxW, winPxH, dpr, ext.width, ext.height, frameScale, text.modeName());
+              "text-debug: window %dx%d pts, %dx%d px (dpr %.3f), swapchain %ux%u, stage scale %.4f\n",
+              ptsW, ptsH, winPxW, winPxH, dpr, ext.width, ext.height, frameScale);
       lastPtsW = ptsW; lastPtsH = ptsH; lastPxW = winPxW; lastPxH = winPxH; lastScale = frameScale;
     }
   }

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -15,7 +16,7 @@ typedef struct hb_buffer_t hb_buffer_t;
 namespace gf {
 
 struct TextGlyph {
-  float x, y;      // top-left relative to text origin (origin = left, baseline)
+  float x, y;      // top-left in physical pixels, on the device-pixel grid
   float w, h;
   float u0, v0, u1, v1;
 };
@@ -30,11 +31,22 @@ struct TextGlyph {
 // renders with whatever font the web UI renders with on the same machine;
 // the bundled variable Roboto is only a last-resort fallback.
 //
-// Default glyph pipeline ("super"): rasterized at `supersample_` times the
-// on-screen pixel size (unhinted) and placed at fractional pen positions,
-// so bilinear downsampling in the shader produces browser-style grayscale
-// coverage instead of snapped, jittery glyphs. The "light" modes rasterize
-// 1:1 with FreeType light hinting for A/B comparison.
+// Rasterization invariants, particularly important for small text:
+//
+// 1. Rasterize at native device-pixel size with FreeType light hinting. Light
+//    hinting agrees with HarfBuzz's fractional horizontal advances; do not mix
+//    fully hinted bitmaps with unhinted advances.
+// 2. Pass the absolute physical baseline origin into shaping. A glyph's raster
+//    phase depends on that origin, alignment, scroll, stage scale, and DPI.
+// 3. Cache the outline rasterization by quarter-pixel x/y phase. A coverage
+//    bitmap is tied to the phase at which it was rendered: moving that bitmap
+//    to fractional coordinates with bilinear filtering blurs it, while rounding
+//    each glyph independently destroys spacing. Quarter phases bound the cache
+//    without visible placement error, and advances/kerning remain fractional.
+// 4. Draw the resulting quads at integer device coordinates and sample 1:1.
+//    Composite the coverage unchanged. Supersampled mip sampling, gamma boosts,
+//    and contrast steepening change edge weight and were the source of the old
+//    alternating blurry/jagged appearance, not valid substitutes for phases.
 class TextEngine {
  public:
   // `bundledFont` (may be empty) is a variable font kept as the last-resort
@@ -44,9 +56,10 @@ class TextEngine {
   // Resets the atlas when the previous frame overflowed it. Call once per frame.
   void beginFrame();
 
-  // Shapes and rasterizes text. Appends glyph quads to `out` (positions relative to pen at baseline).
-  // Returns the advance width in pixels.
-  float shape(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out);
+  // Shapes and rasterizes text at a physical-pixel baseline origin. Appends
+  // device-pixel-aligned glyph quads to `out`. Returns the advance in pixels.
+  float shape(std::string_view text, float size, bool bold, float originX, float originY,
+              std::vector<TextGlyph>& out);
 
   float measure(std::string_view text, float size, bool bold);
   float ascent(float size, bool bold);
@@ -55,15 +68,6 @@ class TextEngine {
 
   Texture atlasTexture() const { return atlas_; }
   int atlasSize() const { return atlasSize_; }
-
-  // Rendering mode (GODFIELD_TEXT_MODE): plainCoverage selects the shader's
-  // uncorrected coverage path used by the 1:1 light-hinted modes, and
-  // snapGlyphs turns on whole-pixel glyph placement for light-snap.
-  bool plainCoverage() const { return mode_ != Mode::Super; }
-  bool snapGlyphs() const { return mode_ == Mode::LightSnap; }
-  const char* modeName() const {
-    return mode_ == Mode::Super ? "super" : mode_ == Mode::Light ? "light" : "light-snap";
-  }
 
  private:
   struct Face {
@@ -75,26 +79,29 @@ class TextEngine {
   };
   struct CachedGlyph {
     int ax = 0, ay = 0, w = 0, h = 0;
-    float bearingX = 0, bearingY = 0, advance = 0;
-    bool empty = true;
+    int bearingX = 0, bearingY = 0;
     bool rasterized = false;
+  };
+  static constexpr int kPhaseCount = 4;
+  struct GlyphKey {
+    uint32_t face = 0;
+    uint32_t scale = 0;
+    uint32_t glyph = 0;
+    uint8_t phaseX = 0;
+    uint8_t phaseY = 0;
+    bool operator==(const GlyphKey&) const = default;
+  };
+  struct GlyphKeyHash {
+    size_t operator()(const GlyphKey& key) const noexcept;
   };
   int openFace(const std::string& path, int index, float varWeight = 0);
   int primaryFace(bool bold);
   int faceForCodepoint(uint32_t cp, bool bold);
   // Shapes with HarfBuzz only; when rasterize is false no glyph bitmaps are
   // produced or cached and `out` is ignored (used for measuring).
-  float shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize);
+  float shapeImpl(std::string_view text, float size, bool bold, float originX, float originY,
+                  std::vector<TextGlyph>& out, bool rasterize);
 
-  // Rendering mode, from GODFIELD_TEXT_MODE at init (default "super").
-  // Super: 4x supersampled unhinted glyphs, mip-biased sampling, mask-gamma
-  //   correction in the shader (browser-parity default).
-  // Light: 1:1 device-size glyphs with FreeType light hinting (the engine
-  //   SDL_ttf's TTF_HINTING_LIGHT drives), plain coverage, fractional pens.
-  // LightSnap: Light with glyph quads snapped to whole device pixels.
-  enum class Mode { Super, Light, LightSnap };
-  Mode mode_ = Mode::Super;
-  int supersample_ = 4; // atlas texels per screen pixel for the current mode
   static constexpr int kPad = 2; // zero texels kept around every glyph in the atlas
 
   VkRenderer* vk_ = nullptr;
@@ -106,7 +113,7 @@ class TextEngine {
   std::vector<Face> faces_;
   std::unordered_map<std::string, int> faceIndex_;
   std::unordered_map<uint64_t, int> cpFace_;
-  std::unordered_map<uint64_t, CachedGlyph> glyphs_;
+  std::unordered_map<GlyphKey, CachedGlyph, GlyphKeyHash> glyphs_;
   // HarfBuzz objects are cached per (face, scale): creating/destroying them
   // per shaped run dominated text layout cost. Like faces, they live until
   // process exit (bounded by distinct face+size combinations).

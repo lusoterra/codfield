@@ -3,6 +3,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
+#include FT_OUTLINE_H
 
 #include <hb.h>
 #include <hb-ot.h>
@@ -28,13 +29,6 @@ static size_t nextCp(std::string_view s, size_t i, uint32_t& cp) {
 bool TextEngine::init(VkRenderer* vk, const std::string& bundledFont, std::string* error) {
   vk_ = vk;
   bundledFont_ = bundledFont;
-  // A/B rendering mode: "super" (default), "light" (1:1 light-hinted
-  // coverage) or "light-snap" (light + whole-pixel glyph placement).
-  if (const char* m = getenv("GODFIELD_TEXT_MODE")) {
-    if (!strcmp(m, "light")) { mode_ = Mode::Light; supersample_ = 1; }
-    else if (!strcmp(m, "light-snap")) { mode_ = Mode::LightSnap; supersample_ = 1; }
-    else mode_ = Mode::Super;
-  }
   if (!FcInit()) { if (error) *error = "fontconfig init failed"; return false; }
   FT_Library lib = nullptr;
   if (FT_Init_FreeType(&lib) != 0) { if (error) *error = "freetype init failed"; return false; }
@@ -191,8 +185,7 @@ int TextEngine::primaryFace(bool bold) {
     if (fi < 0) fi = openFace(path, idx, 0);
     if (fi >= 0) {
       if (getenv("GODFIELD_DEBUG_TEXT"))
-        fprintf(stderr, "text: primary(%d) = %s (%s, mode %s)\n", bold ? 700 : 400, path.c_str(),
-                family.c_str(), modeName());
+        fprintf(stderr, "text: primary(%d) = %s (%s)\n", bold ? 700 : 400, path.c_str(), family.c_str());
       primary_[slot] = fi;
       return fi;
     }
@@ -201,7 +194,7 @@ int TextEngine::primaryFace(bool bold) {
     int fi = openFace(bundledFont_, 0, wantWght);
     if (fi >= 0) {
       if (getenv("GODFIELD_DEBUG_TEXT"))
-        fprintf(stderr, "text: primary(%d) = bundled %s (mode %s)\n", bold ? 700 : 400, bundledFont_.c_str(), modeName());
+        fprintf(stderr, "text: primary(%d) = bundled %s\n", bold ? 700 : 400, bundledFont_.c_str());
       primary_[slot] = fi;
       return fi;
     }
@@ -272,21 +265,46 @@ float TextEngine::lineHeight(float size, bool bold) {
   return f->size->metrics.height / 64.0f;
 }
 
-float TextEngine::shape(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out) {
-  return shapeImpl(text, size, bold, out, true);
+size_t TextEngine::GlyphKeyHash::operator()(const GlyphKey& key) const noexcept {
+  uint64_t h = key.face;
+  h = h * 1099511628211ull ^ key.scale;
+  h = h * 1099511628211ull ^ key.glyph;
+  h = h * 1099511628211ull ^ ((uint64_t)key.phaseX << 8 | key.phaseY);
+  return (size_t)h;
+}
+
+// Split a physical-pixel offset into an integer placement and a raster phase.
+// Rolling a rounded 1.0 phase into the integer part keeps the error within
+// half a phase without ever placing a bitmap between device pixels.
+static int splitRasterPhase(float value, int& whole, int phaseCount) {
+  float base = std::floor(value);
+  whole = (int)base;
+  int phase = (int)std::lround((value - base) * phaseCount);
+  if (phase == phaseCount) {
+    whole++;
+    phase = 0;
+  }
+  return phase;
+}
+
+float TextEngine::shape(std::string_view text, float size, bool bold, float originX, float originY,
+                        std::vector<TextGlyph>& out) {
+  return shapeImpl(text, size, bold, originX, originY, out, true);
 }
 
 float TextEngine::measure(std::string_view text, float size, bool bold) {
   std::vector<TextGlyph> tmp;
-  return shapeImpl(text, size, bold, tmp, false);
+  return shapeImpl(text, size, bold, 0, 0, tmp, false);
 }
 
-float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize) {
-  // Glyph bitmaps are rasterized at this size (physical px, before supersampling).
-  // Quantizing to half pixels bounds the cache/atlas when the window is resized
-  // continuously, at the cost of at most a quarter pixel of glyph size error.
+float TextEngine::shapeImpl(std::string_view text, float size, bool bold, float originX, float originY,
+                            std::vector<TextGlyph>& out, bool rasterize) {
+  // Quantizing size to half pixels bounds the cache/atlas when the window is
+  // resized continuously, at the cost of at most a quarter pixel of size error.
   float rasterPx = std::max(1.0f, std::round(size * 2.0f) / 2.0f);
-  int rasterScale = (int)std::lround(rasterPx * supersample_ * 64.0f); // 26.6
+  int rasterScale = (int)std::lround(rasterPx * 64.0f); // 26.6
+  float baselineWhole = std::floor(originY);
+  float baselineFraction = originY - baselineWhole;
   float penX = 0;
   size_t i = 0;
   while (i < text.size()) {
@@ -304,17 +322,13 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
     std::string run(text.substr(start, i - start));
     Face& face = faces_[fi];
     FT_Face ft = face.ft;
-    if (rasterize) {
-      FT_Set_Char_Size(ft, 0, (FT_F26Dot6)rasterScale, 72, 72);
-    }
+    if (rasterize) FT_Set_Char_Size(ft, 0, (FT_F26Dot6)rasterScale, 72, 72);
 
     // Shape at the quantized raster size, not the raw physical size: the
     // bitmap, its bearings and its advances then come from one scale, and a
     // continuously resized window cannot mint an unbounded number of cached
-    // HarfBuzz fonts (the glyph cache was already bounded by this grid, the
-    // hb cache was not - it quantized to 1/64 px).
-    int scale = (int)std::lround(rasterPx * 64.0f);
-    uint64_t hbKey = ((uint64_t)(uint32_t)fi << 32) | (uint32_t)scale;
+    // HarfBuzz fonts.
+    uint64_t hbKey = ((uint64_t)(uint32_t)fi << 32) | (uint32_t)rasterScale;
     hb_font_t* hbf = nullptr;
     auto hbit = hbFonts_.find(hbKey);
     if (hbit != hbFonts_.end()) {
@@ -322,7 +336,7 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
     } else {
       hb_face_t* hbface = hb_ft_face_create_referenced(ft);
       hbf = hb_font_create(hbface);
-      hb_font_set_scale(hbf, scale, scale);
+      hb_font_set_scale(hbf, rasterScale, rasterScale);
       hb_ot_font_set_funcs(hbf);
       if (face.varWeight > 0) {
         hb_variation_t var{0, 0};
@@ -345,50 +359,49 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
       uint32_t gid = infos[gi].codepoint;
       CachedGlyph cg;
       bool haveGlyph = false;
+      int bitmapBaseX = 0, bitmapBaseY = 0;
       if (rasterize) {
-        // Layout (advances/bearings below) uses unhinted metrics, so bitmaps are
-        // rasterized unhinted too. Hinted bitmaps against unhinted advances made
-        // glyphs overlap or gap erratically compared to the browser.
-        uint64_t key = ((uint64_t)(uint32_t)fi << 48) | ((uint64_t)(uint32_t)rasterScale << 24) | (gid & 0xFFFFFFu);
+        // Light hinting preserves HarfBuzz's fractional horizontal advances.
+        // Rasterize the outline at this glyph's actual absolute phase instead
+        // of shifting a cached bitmap with texture interpolation. Quarter-pixel
+        // phases bound the cache while staying below visible placement error.
+        float absolutePen = originX + penX + pos[gi].x_offset / 64.0f;
+        int phaseX = splitRasterPhase(absolutePen, bitmapBaseX, kPhaseCount);
+        // FreeType's y axis points up, while a fractional screen baseline
+        // points down. Keep the baseline's integer part in the final quad y.
+        float verticalShift = pos[gi].y_offset / 64.0f - baselineFraction;
+        int phaseY = splitRasterPhase(verticalShift, bitmapBaseY, kPhaseCount);
+        GlyphKey key{(uint32_t)fi, (uint32_t)rasterScale, gid, (uint8_t)phaseX, (uint8_t)phaseY};
         auto it = glyphs_.find(key);
         if (it == glyphs_.end()) {
           CachedGlyph nc;
-          nc.empty = true;
-          // Super mode rasterizes unhinted (layout advances below are unhinted
-          // too; hinted bitmaps against unhinted advances made glyphs overlap
-          // or gap erratically compared to the browser). The light modes are
-          // the 1:1 comparison path: FreeType light hinting - the same engine
-          // setting SDL_ttf's TTF_HINTING_LIGHT drives - with plain coverage.
-          int loadFlags = (mode_ == Mode::Super ? (int)FT_LOAD_NO_HINTING : (int)FT_LOAD_TARGET_LIGHT) |
-                          FT_LOAD_NO_BITMAP;
-          if (FT_Load_Glyph(ft, gid, loadFlags) == 0 &&
-              FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0) {
-            FT_GlyphSlot slot = ft->glyph;
-            if (slot->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && slot->bitmap.pitch > 0) {
-              nc.bearingX = slot->bitmap_left / (float)supersample_;
-              nc.bearingY = slot->bitmap_top / (float)supersample_;
-              nc.w = (int)slot->bitmap.width;
-              nc.h = (int)slot->bitmap.rows;
-              if (nc.w > 0 && nc.h > 0) {
-                int needW = nc.w + 2 * kPad, needH = nc.h + 2 * kPad;
-                if (penX_ + needW > atlasSize_) { penX_ = 0; penY_ += rowH_; rowH_ = 0; }
-                if (penY_ + needH > atlasSize_) {
-                  atlasFull_ = true; // dropped this frame; repacked in beginFrame()
-                  nc.w = nc.h = 0;
-                } else {
-                  nc.ax = penX_ + kPad; nc.ay = penY_ + kPad;
-                  penX_ += needW;
-                  rowH_ = std::max(rowH_, needH);
-                  // Upload the glyph with a zero border so linear filtering at
-                  // the quad edges cannot bleed into neighbouring glyphs. This
-                  // also makes atlas reset possible without a full clear.
-                  int uw = nc.w + 2 * kPad, uh = nc.h + 2 * kPad;
-                  glyphTmp_.assign((size_t)uw * uh, 0);
-                  for (int r = 0; r < nc.h; r++)
-                    memcpy(&glyphTmp_[(size_t)(r + kPad) * uw + kPad], slot->bitmap.buffer + r * slot->bitmap.pitch, nc.w);
-                  vk_->updateTextureR8(atlas_, nc.ax - kPad, nc.ay - kPad, uw, uh, glyphTmp_.data());
-                  nc.empty = false;
-                  nc.rasterized = true;
+          int loadFlags = FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP;
+          if (FT_Load_Glyph(ft, gid, loadFlags) == 0 && ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+            FT_Outline_Translate(&ft->glyph->outline, phaseX * 64 / kPhaseCount, phaseY * 64 / kPhaseCount);
+            if (FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0) {
+              FT_GlyphSlot slot = ft->glyph;
+              if (slot->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && slot->bitmap.pitch > 0) {
+                nc.bearingX = slot->bitmap_left;
+                nc.bearingY = slot->bitmap_top;
+                nc.w = (int)slot->bitmap.width;
+                nc.h = (int)slot->bitmap.rows;
+                if (nc.w > 0 && nc.h > 0) {
+                  int needW = nc.w + 2 * kPad, needH = nc.h + 2 * kPad;
+                  if (penX_ + needW > atlasSize_) { penX_ = 0; penY_ += rowH_; rowH_ = 0; }
+                  if (penY_ + needH > atlasSize_) {
+                    atlasFull_ = true; // dropped this frame; repacked in beginFrame()
+                    nc.w = nc.h = 0;
+                  } else {
+                    nc.ax = penX_ + kPad; nc.ay = penY_ + kPad;
+                    penX_ += needW;
+                    rowH_ = std::max(rowH_, needH);
+                    int uw = nc.w + 2 * kPad, uh = nc.h + 2 * kPad;
+                    glyphTmp_.assign((size_t)uw * uh, 0);
+                    for (int r = 0; r < nc.h; r++)
+                      memcpy(&glyphTmp_[(size_t)(r + kPad) * uw + kPad], slot->bitmap.buffer + r * slot->bitmap.pitch, nc.w);
+                    vk_->updateTextureR8(atlas_, nc.ax - kPad, nc.ay - kPad, uw, uh, glyphTmp_.data());
+                    nc.rasterized = true;
+                  }
                 }
               }
             }
@@ -399,11 +412,14 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
         haveGlyph = cg.rasterized && cg.w > 0 && cg.h > 0;
       }
       if (rasterize && haveGlyph) {
-        float gx = penX + pos[gi].x_offset / 64.0f + cg.bearingX;
-        float gy = -(pos[gi].y_offset / 64.0f) - cg.bearingY;
         TextGlyph tg;
-        tg.x = gx; tg.y = gy;
-        tg.w = cg.w / (float)supersample_; tg.h = cg.h / (float)supersample_;
+        // Recombine the integer placement with bearings rendered at the cached
+        // fractional phase. For y, bitmapBaseY also contains the adjustment for
+        // the fractional screen baseline. Both results are integer physical
+        // coordinates; Painter must not add the original origin a second time.
+        tg.x = (float)(bitmapBaseX + cg.bearingX);
+        tg.y = baselineWhole - bitmapBaseY - cg.bearingY;
+        tg.w = (float)cg.w; tg.h = (float)cg.h;
         tg.u0 = cg.ax / (float)atlasSize_; tg.v0 = cg.ay / (float)atlasSize_;
         tg.u1 = (cg.ax + cg.w) / (float)atlasSize_; tg.v1 = (cg.ay + cg.h) / (float)atlasSize_;
         out.push_back(tg);
