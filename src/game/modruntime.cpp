@@ -159,6 +159,30 @@ var Icon = __host("Icon");
 var ItemBubble = __host("ItemBubble");
 var StatBar = __host("StatBar");
 var ChatLog = __viewStub("ChatLog");
+var damageMs = { fall: 150, hold: 850 };
+var darkDamageMs = { fall: 500, hold: 1250 };
+var CurseCold = { key: "cold" };
+var CurseFever = { key: "fever" };
+var CurseHell = { key: "hell" };
+var CurseHeaven = { key: "heaven" };
+var CurseFog = { key: "fog" };
+var CurseFlash = { key: "flash" };
+var CurseDream = { key: "dream" };
+var CurseDarkcloud = { key: "darkcloud" };
+// Bundle-internal hand tile (used by flash-look's FlashHand and the web
+// hand): renders the card's image and name from the catalog.
+function Tile(props) {
+    const card = (props && props.card) || {};
+    const mv = card.model && card.model.value;
+    const item = (mv && typeof mv === "object") ? mv : (__catalogCache.items.find((i) => i.id === mv) || null);
+    if (!item) return __h("div", { class: "hand-card" });
+    const used = card.used && card.used.value;
+    return __h("div", {
+        class: "hand-card",
+        "data-used": used || undefined,
+        children: [__h("img", { src: item.imagePath || "", alt: item.name || "" }), item.name || ""],
+    });
+}
 // Bundle-internal dialog button (save-account's account buttons): a
 // labelled button that opens a dialog whose content is the children
 // component.
@@ -1075,7 +1099,8 @@ const std::set<std::string>& canonicalNames() {
         "useCallback", "useRef", "h", "__h", "__signal", "__computed", "__effect", "__untracked",
         "modTools", "after", "before", "wrap", "Button", "Fit", "RoomButton", "BarButton", "Stage",
         "StatBar", "ChatLog", "ItemBubble", "layout", "dialog", "bibleOpen", "getFirebaseUserId", "DialogButton",
-        "GameModeTraining", "GameModePrivate", "GameModeDuel",
+        "GameModeTraining", "GameModePrivate", "GameModeDuel", "Tile", "damageMs", "darkDamageMs",
+        "CurseCold", "CurseFever", "CurseHell", "CurseHeaven", "CurseFog", "CurseFlash", "CurseDream", "CurseDarkcloud",
         "subscribeToFirestoreDocument", "firestoreDocument", "toInteropObject",
         "TextForm", "Icon", "ms", "paced", "playSound", "sounds", "state", "room", "mode", "page",
         "userName", "closeDialog", "createRoom", "openDialog", "openMode", "originalModes",
