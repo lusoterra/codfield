@@ -2649,8 +2649,9 @@ void App::drawReplayControls() {
          Align::Center, spd.w, true);
   drawPressOverlay(*this, spd, 5);
   if (clicked(spd)) { play("click"); replaySpeedIdx = (replaySpeedIdx + 1) % 3; }
-  // Whose-hand dropdown button: opens the player list dialog.
-  Rect hand{798, 692, 170, 26};
+  // Whose-hand dropdown button: opens the player list dialog. Sized to end
+  // before the volume controls at the right (mute icon starts at x=920).
+  Rect hand{798, 692, 110, 26};
   p.rect(hand.x, hand.y, hand.w, hand.h, theme::barFace, 5);
   std::string handLabel = data.nativeText("replays.noHand");
   if (replayViewerId > 0) {

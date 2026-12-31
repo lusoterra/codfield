@@ -986,11 +986,13 @@ static int cursePlaceOf(const FighterState& f, const std::string& curse, const R
   return -1;
 }
 
-static void drawRoster(App& app, Battle& b) {
+// Returns true when a replay roster click rebuilt the battle (hand switch);
+// the caller must stop drawing the old battle from that point.
+static bool drawRoster(App& app, Battle& b) {
   auto& p = app.p;
   const Rules& rules = app.data.rules();
   int count = (int)b.fighters.size();
-  if (count <= 0) return;
+  if (count <= 0) return false;
   float unit = std::min(1.0f, 360.0f / (40.0f * count));
   float gap = std::max(0.0f, std::trunc((360.0f - 40.0f * unit * count) / (count + 1)));
   float rosterX = BOARD_W, rosterY = BY;
@@ -1014,9 +1016,11 @@ static void drawRoster(App& app, Battle& b) {
         p.text(f.shownName(), rx + 30 * unit, ry, 25 * unit, true, nc, rowH, Align::Center, 135 * unit, true);
         auto digits = [](int v) { return std::min(1.0f, 2.3f / std::max(1.0f, (float)std::to_string(v).size())); };
         auto stat = [&](const char* label, int value, float lx, float bx) {
-          p.text(label, rx + lx * unit, ry, 14 * unit, false, theme::slate, 26 * unit, Align::Right, 30 * unit);
+          // Line height spans the full pill height so the text sits centered
+          // in it (the name above already uses rowH the same way).
+          p.text(label, rx + lx * unit, ry, 14 * unit, false, theme::slate, rowH, Align::Right, 30 * unit);
           Color vc = theme::text; if (f.dead) vc.a = 0.4f;
-          p.text(std::to_string(value), rx + bx * unit, ry, 20 * unit * digits(value), true, vc, 26 * unit, Align::Right, 30 * unit);
+          p.text(std::to_string(value), rx + bx * unit, ry, 20 * unit * digits(value), true, vc, rowH, Align::Right, 30 * unit);
         };
         stat(app.data.game("hp").c_str(), f.hp, 160, 190);
         stat(app.data.game("mp").c_str(), f.mp, 220, 250);
@@ -1038,8 +1042,9 @@ static void drawRoster(App& app, Battle& b) {
       if (f.fog != "clear") {
         p.rect(rx, ry, 340 * unit, rowH, theme::violet.withAlpha(0.65f), 20 * unit);
       }
-      // Aim target overlay in attack phase.
-      if (b.phase == BattlePhase::Attack && !f.dead && !b.isPlaying()) {
+      // Aim target overlay in attack phase (live games; in a replay the
+      // roster click switches whose hand is shown instead, handled below).
+      if (!app.replayActive && b.phase == BattlePhase::Attack && !f.dead && !b.isPlaying()) {
         Rect aim{rx, ry, 340 * unit, rowH};
         drawPressOverlay(app, aim, 20 * unit);
         if (app.clicked(aim)) b.aimAt(f.id);
@@ -1111,6 +1116,19 @@ static void drawRoster(App& app, Battle& b) {
       }
     }
     if (!drawn) drawStatRow();
+    // Replay player only: pressing a player on the right switches whose
+    // hand is shown (the roster-row equivalent of the hand dropdown).
+    if (app.replayActive) {
+      Rect rowRect{rx, ry, 340 * unit, rowH};
+      drawPressOverlay(app, rowRect, 20 * unit);
+      if (app.clicked(rowRect)) {
+        app.play("click");
+        app.replayViewerId = f.id;
+        int pos = app.replayFeedPos - (b.isPlaying() ? 1 : 0);
+        app.seekReplay(pos);
+        return true; // battle rebuilt; caller stops drawing the old one
+      }
+    }
   }
   // Miracles button.
   float bx = rosterX + 90, by = rosterY + 360;
@@ -1123,6 +1141,7 @@ static void drawRoster(App& app, Battle& b) {
     app.play("click");
     b.rosterTable = b.rosterTable == 1 ? 0 : 1;
   }
+  return false;
 }
 
 // ---------------------------------------------------------------- overlay commands
@@ -1353,7 +1372,7 @@ static void drawBattleScreenNative(App& app) {
   // The hand leaves with the battle: result actions (Finish Battle,
   // replay save/watch buttons) own the bottom area once it is over.
   if (b.hasStarted && !b.isOver) drawHand(app, b, preview);
-  drawRoster(app, b);
+  if (drawRoster(app, b)) return; // replay hand switch rebuilt the battle
   if (b.hasStarted) drawCommandUi(app, b);
   if (preview.modelId > 0) {
     drawItemBubble(app, app.data.card(preview.modelId), 770, BY + 420, &preview.opts);
