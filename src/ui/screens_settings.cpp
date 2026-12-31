@@ -5,13 +5,25 @@
 
 namespace gf {
 
+// Forward declarations: the shared whole-page scroll helpers are defined
+// below (used by Privacy/Credits too) but Settings needs them first.
+static float pageScrollUpdate(App& app, float viewportH);
+static void finishPageScroll(App& app, float totalH, float viewportH);
+
 void drawSettings(App& app) {
   auto& p = app.p;
   // The settings page has a cream background instead of a picture.
   p.rect(0, 30, 1080, 660, theme::cream);
 
+  // The whole page scrolls as one: language, window position, account
+  // buttons, interface mods and menu modes are all in the same flow, so
+  // nothing stays cramped at a fixed size. The scrollbar is drawn at the
+  // end, after the clip is popped.
+  float scroll = pageScrollUpdate(app, 660.0f);
+  p.pushClip(0, 30, 1080, 660);
   const float BY = 30;
-  float y = BY + 50;
+  float y = BY + 50 - scroll;
+  auto visibleRow = [&](float ry, float rh) { return ry + rh > 30 && ry < 690; };
 
   // Language control: icon + select box, aligned left at 390.
   {
@@ -26,7 +38,7 @@ void drawSettings(App& app) {
     Texture chev = app.images.svg(icons::CHEVRON_DOWN_ICON, 96, 96);
     p.icon(chev, sel.x + sel.w - 30, sel.y + 6, 28, 28, theme::olive);
     drawPressOverlay(app, sel, 5);
-    if (app.clicked(sel)) { app.play("click"); app.openDialog(Dialog::Language); }
+    if (visibleRow(sel.y, sel.h) && app.clicked(sel)) { app.play("click"); app.openDialog(Dialog::Language); }
     y += 40 + 20;
   }
 
@@ -39,7 +51,7 @@ void drawSettings(App& app) {
       p.rect(r.x, r.y, r.w, r.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
       p.text(label, r.x + 6, r.y, 21, true, on ? theme::brand : theme::gray, 40, Align::Center, r.w - 12, true);
       drawPressOverlay(app, r, 8);
-      if (app.clicked(r) && app.config.windowAtTop != value) {
+      if (visibleRow(r.y, r.h) && app.clicked(r) && app.config.windowAtTop != value) {
         app.play("click");
         app.config.windowAtTop = value;
         app.saveConfig();
@@ -58,7 +70,7 @@ void drawSettings(App& app) {
       p.rect(r.x, r.y, r.w, r.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
       p.text(label, r.x + 6, r.y, 21, true, on ? theme::brand : theme::gray, 40, Align::Center, r.w - 12, true);
       drawPressOverlay(app, r, 8);
-      if (app.clicked(r) && app.config.autoSaveReplays != value) {
+      if (visibleRow(r.y, r.h) && app.clicked(r) && app.config.autoSaveReplays != value) {
         app.play("click");
         app.config.autoSaveReplays = value;
         app.saveConfig();
@@ -76,7 +88,7 @@ void drawSettings(App& app) {
     p.rect(r.x + 2, r.y + 2, r.w - 4, r.h - 4, Color(0, 0, 0, 0), 3, 1, theme::leaf);
     p.text(label, r.x + 10, r.y, 25, false, theme::cream, 40, Align::Center, r.w - 20, true);
     drawPressOverlay(app, r, 5);
-    if (app.clicked(r)) { app.play("click"); fn(); }
+    if (visibleRow(r.y, r.h) && app.clicked(r)) { app.play("click"); fn(); }
   };
   action(Rect{gx, y, 340, 40}, app.data.nativeText("settings.credits"), [&app] { app.creditsOpen = true; app.pageScroll = 0; });
   action(Rect{gx + 360, y, 340, 40}, app.data.text("settings", "privacyPolicy"), [&app] { app.privacyOpen = true; app.pageScroll = 0; });
@@ -101,17 +113,9 @@ void drawSettings(App& app) {
   y += 40 + 30;
 
   // Player mods (mods that only change the interface) from the server.
-    // This section (mods + menu modes) scrolls when the lists are long.
-    float modsTop = y;
-    {
-        float wheel = app.wheelDelta;
-        app.wheelDelta = 0;
-        float visibleH = std::max(60.0f, 690.0f - modsTop);
-        app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - visibleH));
-    }
-    float modsScroll = app.pageScroll;
-    y -= modsScroll;
-    p.pushClip(gx, modsTop, 700, 690 - modsTop);
+  // Part of the whole-page scroll now (no nested clip or truncated
+  // height measurement - that truncation is what made scrolling near
+  // the bottom jump and stop early).
   auto pmods = app.data.playerModsForMenu();
   if (!pmods.empty()) {
     p.text(app.data.nativeText("settings.interfaceMods"), gx, y, 28, true, theme::olive, 36);
@@ -137,7 +141,7 @@ void drawSettings(App& app) {
       std::string state = on ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off");
       p.text(state, row.x + row.w - 88, row.y, 24, true, on ? theme::green : theme::gray, 38, Align::Center, 76, true);
       drawPressOverlay(app, row, 8);
-      if (y >= modsTop && y < 690 && app.clicked(row)) {
+      if (visibleRow(y, 40) && app.clicked(row)) {
         app.play("click");
         // Store the change relative to defaults using the same ModChanges format as the browser client.
         if (!app.config.hasPlayerMods || !app.config.playerMods.is_object()) app.config.playerMods = ojson::object();
@@ -176,7 +180,7 @@ void drawSettings(App& app) {
             p.rect(b.x, b.y, b.w, b.h, theme::brandBlue, 17);
             p.text(cur ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off"), b.x, b.y, 20, true, theme::mint, b.h, Align::Center, b.w);
             drawPressOverlay(app, b, 17);
-            if (y >= modsTop && y < 690 && app.clicked(b)) { app.play("click"); storeSetting(!cur); return; }
+            if (visibleRow(y, 40) && app.clicked(b)) { app.play("click"); storeSetting(!cur); return; }
           } else if (def.type == ModSettingDef::Type::Number) {
             double cur = val.is_number() ? val.get<double>() : def.number;
             Rect minus{gx + 470, y, 36, 34}, plus{gx + 634, y, 36, 34};
@@ -187,8 +191,8 @@ void drawSettings(App& app) {
             p.text(std::to_string((long long)cur), gx + 506, y, 22, true, theme::brand, 34, Align::Center, 128);
             drawPressOverlay(app, minus, 8);
             drawPressOverlay(app, plus, 8);
-            if (y >= modsTop && y < 690 && app.clicked(minus)) { app.play("click"); storeSetting(std::max(def.min, cur - 1)); return; }
-            if (y >= modsTop && y < 690 && app.clicked(plus)) { app.play("click"); storeSetting(std::min(def.max, cur + 1)); return; }
+            if (visibleRow(y, 40) && app.clicked(minus)) { app.play("click"); storeSetting(std::max(def.min, cur - 1)); return; }
+            if (visibleRow(y, 40) && app.clicked(plus)) { app.play("click"); storeSetting(std::min(def.max, cur + 1)); return; }
           } else {
             std::string cur = val.is_string() ? val.get<std::string>() : def.str;
             std::string shown = app.data.modText(id, "settings." + key + "." + cur);
@@ -197,7 +201,7 @@ void drawSettings(App& app) {
             p.rect(b.x, b.y, b.w, b.h, theme::brandBlue, 8);
             p.text(shown, b.x, b.y, 19, true, theme::mint, b.h, Align::Center, b.w - 12, true);
             drawPressOverlay(app, b, 8);
-            if (y >= modsTop && y < 690 && app.clicked(b)) {
+            if (visibleRow(y, 40) && app.clicked(b)) {
               app.play("click");
               int idx2 = 0;
               for (int i = 0; i < (int)def.options.size(); i++) if (def.options[i] == cur) idx2 = i;
@@ -206,10 +210,8 @@ void drawSettings(App& app) {
             }
           }
           y += 38;
-          if (y > 735) break;
         }
       }
-      if (y > 735) break;
     }
   }
 
@@ -232,7 +234,7 @@ void drawSettings(App& app) {
         std::string state = shown ? app.data.nativeText("settings.on") : app.data.nativeText("settings.off");
         p.text(state, row.x + row.w - 88, row.y, 24, true, shown ? theme::green : theme::gray, 38, Align::Center, 76, true);
         drawPressOverlay(app, row, 8);
-        if (y >= modsTop && y < 690 && app.clicked(row)) {
+        if (visibleRow(y, 40) && app.clicked(row)) {
           app.play("click");
           if (!app.config.hasModes || !app.config.modes.is_object()) app.config.modes = ojson::object();
           // Only the difference from the default is stored, like the browser.
@@ -243,12 +245,14 @@ void drawSettings(App& app) {
           return;
         }
         y += 44;
-        if (y > 735) break;
       }
     }
   }
     p.popClip();
-    app.pageScrollMax = (y + modsScroll) - modsTop;
+    float totalH = (y + scroll - 30) + 24.0f; // bottom padding so the last row clears the edge
+    finishPageScroll(app, totalH, 660.0f);
+    app.pageScroll = drawScrollbar(app, "settings", Rect{1054, 38, 12, 644}, app.pageScroll,
+                                   std::max(0.0f, totalH - 660.0f));
 }
 
 // Whole-page scroll for the cream pages (Settings/Credits/Privacy):
