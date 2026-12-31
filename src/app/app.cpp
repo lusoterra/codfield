@@ -1444,6 +1444,7 @@ void App::sendRoomAction(const std::string& action, const ojson& payload, bool a
 
 void App::leaveRoom() {
   std::string leftMode = roomMode;
+  if (dialog == Dialog::ModContent) closeDialog();
   if (roomId.empty()) { screen = Screen::Menu; return; }
   if (roomMember && !roomMode.empty()) {
     ojson p = ojson::object();
@@ -1742,6 +1743,7 @@ void App::onRoomSnapshot(const ojson& doc) {
     roomId.clear();
     roomMode.clear();
     data.enterSetup("training", std::nullopt);
+    if (dialog == Dialog::ModContent) closeDialog();
     screen = Screen::Menu;
     return;
   }
@@ -1791,6 +1793,7 @@ void App::onRoomSnapshot(const ojson& doc) {
       recoveringRoom = false;
       roomRecoverAttempts = 0;
       data.enterSetup("training", std::nullopt);
+      if (dialog == Dialog::ModContent) closeDialog();
       screen = Screen::Menu;
       showToast(data.nativeText("app.noLongerInRoom"), 3.0);
       return;
