@@ -229,7 +229,12 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
       FT_Set_Char_Size(ft, 0, (FT_F26Dot6)rasterScale, 72, 72);
     }
 
-    int scale = (int)std::lround(size * 64.0f);
+    // Shape at the quantized raster size, not the raw physical size: the
+    // bitmap, its bearings and its advances then come from one scale, and a
+    // continuously resized window cannot mint an unbounded number of cached
+    // HarfBuzz fonts (the glyph cache was already bounded by this grid, the
+    // hb cache was not - it quantized to 1/64 px).
+    int scale = (int)std::lround(rasterPx * 64.0f);
     uint64_t hbKey = ((uint64_t)(uint32_t)fi << 32) | (uint32_t)scale;
     hb_font_t* hbf = nullptr;
     auto hbit = hbFonts_.find(hbKey);
