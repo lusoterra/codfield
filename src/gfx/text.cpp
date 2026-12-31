@@ -9,7 +9,10 @@
 #include <hb-ft.h>
 #include <fontconfig/fontconfig.h>
 
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 namespace gf {
 
@@ -88,7 +91,8 @@ int TextEngine::openFace(const std::string& path, int index, float varWeight) {
   return (int)faces_.size() - 1;
 }
 
-static bool matchFamily(FcConfig* cfg, const char* family, int weight, std::string& path, int& index) {
+static bool matchFamily(FcConfig* cfg, const char* family, int weight, std::string& path, int& index,
+                        bool requireExactFamily = false) {
   FcPattern* pat = FcPatternCreate();
   FcPatternAddString(pat, FC_FAMILY, (const FcChar8*)family);
   FcPatternAddInteger(pat, FC_WEIGHT, weight);
@@ -105,6 +109,20 @@ static bool matchFamily(FcConfig* cfg, const char* family, int weight, std::stri
       FcPatternGetInteger(m, FC_INDEX, 0, &idx);
       index = idx;
       ok = true;
+      // fontconfig substitutes silently when a family is not installed; a
+      // browser walks past it to the next entry in the stack instead. For
+      // concrete family names, only accept a match that really is that family.
+      if (requireExactFamily) {
+        FcChar8* matchedFamily = nullptr;
+        ok = false;
+        if (FcPatternGetString(m, FC_FAMILY, 0, &matchedFamily) == FcResultMatch) {
+          std::string got = (const char*)matchedFamily;
+          std::string want = family;
+          for (char& c : got) c = (char)tolower((unsigned char)c);
+          for (char& c : want) c = (char)tolower((unsigned char)c);
+          ok = got == want;
+        }
+      }
     }
     FcPatternDestroy(m);
   }
@@ -112,22 +130,83 @@ static bool matchFamily(FcConfig* cfg, const char* family, int weight, std::stri
   return ok;
 }
 
+// The desktop UI font under KDE, from kdeglobals ([General] font=Family,...).
+// Empty when not running under KDE or the file has no font line. Browsers
+// resolve CSS system-ui to exactly this font; fontconfig's own system-ui
+// alias is not what a browser shows.
+static std::string kdeUiFontFamily() {
+  const char* desk = getenv("XDG_CURRENT_DESKTOP");
+  if (!desk || !strstr(desk, "KDE")) return "";
+  const char* cfgDir = getenv("XDG_CONFIG_HOME");
+  std::string path = cfgDir && *cfgDir ? std::string(cfgDir) + "/kdeglobals"
+                                       : std::string(getenv("HOME") ? getenv("HOME") : "") + "/.config/kdeglobals";
+  std::ifstream in(path);
+  if (!in) return "";
+  std::string line;
+  bool inGeneral = false;
+  while (std::getline(in, line)) {
+    if (line.find("[General]") == 0) { inGeneral = true; continue; }
+    if (!line.empty() && line[0] == '[') { inGeneral = false; continue; }
+    if (!inGeneral) continue;
+    size_t eq = line.find("font=");
+    if (eq == std::string::npos) continue;
+    std::string fam = line.substr(eq + 5);
+    // "Family,10,-1,..." possibly quoted: keep the part before the first comma.
+    if (!fam.empty() && fam.front() == '"') fam = fam.substr(1);
+    size_t comma = fam.find(',');
+    if (comma != std::string::npos) fam = fam.substr(0, comma);
+    while (!fam.empty() && (fam.back() == ' ' || fam.back() == '"')) fam.pop_back();
+    return fam;
+  }
+  return "";
+}
+
 int TextEngine::primaryFace(bool bold) {
   int slot = bold ? 1 : 0;
   if (hasPrimary_[slot]) return primary_[slot];
   hasPrimary_[slot] = true;
-  // Prefer the bundled variable Roboto (the web client's font) at the right weight.
-  if (!bundledFont_.empty()) {
-    int fi = openFace(bundledFont_, 0, bold ? 700.0f : 400.0f);
-    if (fi >= 0) { primary_[slot] = fi; return fi; }
-  }
+  // The web client's body stack is `font-family: Meiryo, system-ui,
+  // sans-serif` (godfield.net index.html), so the app must render with
+  // whatever the web UI renders with on the same machine. Browsers resolve
+  // system-ui to the desktop's UI font - not to fontconfig's own system-ui
+  // alias, whose upstream prefer list favours GNOME's Adwaita Sans even
+  // under KDE, where browsers show the DE's font instead. Walk the stack
+  // accordingly: Meiryo only when actually installed (Windows JP systems,
+  // or users who installed it), the KDE UI font when KDE names one, then
+  // the generic sans a browser falls back to. The bundled variable Roboto
+  // is only a last resort for systems where fontconfig resolves nothing.
   FcConfig* cfg = FcConfigGetCurrent();
+  int w = bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR;
+  float wantWght = bold ? 700.0f : 400.0f;
+  std::vector<std::string> stack = {"Meiryo", kdeUiFontFamily(), "sans-serif"};
   std::string path; int idx = 0;
-  if (!matchFamily(cfg, "system-ui", bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR, path, idx)) {
-    if (!matchFamily(cfg, "sans-serif", bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR, path, idx)) return -1;
+  for (const std::string& family : stack) {
+    if (family.empty()) continue;
+    bool generic = family == "sans-serif";
+    if (!matchFamily(cfg, family.c_str(), w, path, idx, !generic)) continue;
+    // Variable fonts get their wght axis pinned to the wanted weight; static
+    // faces already carry the weight fontconfig matched (Noto Sans Bold for
+    // bold, etc.).
+    int fi = openFace(path, idx, wantWght);
+    if (fi < 0) fi = openFace(path, idx, 0);
+    if (fi >= 0) {
+      if (getenv("GODFIELD_DEBUG_TEXT"))
+        fprintf(stderr, "text: primary(%d) = %s (%s, mode %s)\n", bold ? 700 : 400, path.c_str(),
+                family.c_str(), modeName());
+      primary_[slot] = fi;
+      return fi;
+    }
   }
-  primary_[slot] = openFace(path, idx);
-  return primary_[slot];
+  if (!bundledFont_.empty()) {
+    int fi = openFace(bundledFont_, 0, wantWght);
+    if (fi >= 0) {
+      if (getenv("GODFIELD_DEBUG_TEXT"))
+        fprintf(stderr, "text: primary(%d) = bundled %s (mode %s)\n", bold ? 700 : 400, bundledFont_.c_str(), modeName());
+      primary_[slot] = fi;
+      return fi;
+    }
+  }
+  return -1;
 }
 
 int TextEngine::faceForCodepoint(uint32_t cp, bool bold) {

@@ -21,13 +21,24 @@ struct TextGlyph {
 };
 
 // Owns FreeType/HarfBuzz/fontconfig state and a single-channel glyph atlas.
-// Glyphs are rasterized at kSupersample times the on-screen pixel size (unhinted)
-// and placed at fractional pen positions, so bilinear downsampling in the shader
-// produces browser-style grayscale coverage instead of snapped, jittery glyphs.
+// The primary face follows the web client's body stack (godfield.net:
+//   font-family: Meiryo, system-ui, sans-serif)
+// resolved the way a browser does - Meiryo only when installed, then the
+// desktop UI font (fontconfig's own system-ui alias is skipped: its upstream
+// prefer list favours GNOME's Adwaita Sans even under KDE, where browsers
+// show the DE's font instead), then the generic sans. The app therefore
+// renders with whatever font the web UI renders with on the same machine;
+// the bundled variable Roboto is only a last-resort fallback.
+//
+// Default glyph pipeline ("super"): rasterized at `supersample_` times the
+// on-screen pixel size (unhinted) and placed at fractional pen positions,
+// so bilinear downsampling in the shader produces browser-style grayscale
+// coverage instead of snapped, jittery glyphs. The "light" modes rasterize
+// 1:1 with FreeType light hinting for A/B comparison.
 class TextEngine {
  public:
-  // `bundledFont` (may be empty) is a variable font used as the primary face when
-  // present, matching the web client's bundled Roboto; otherwise fontconfig is used.
+  // `bundledFont` (may be empty) is a variable font kept as the last-resort
+  // primary face when no system font can be resolved at all.
   bool init(VkRenderer* vk, const std::string& bundledFont, std::string* error);
   void shutdown();
   // Resets the atlas when the previous frame overflowed it. Call once per frame.
