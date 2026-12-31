@@ -212,7 +212,10 @@ struct TimerEntry {
 class Battle {
   friend struct WaitAwaiter;
  public:
-  Battle(App& app, const GameState& game, const std::string& selfUserId, const std::string& modeKey);
+  // viewerFighterId >= 0 (replay "watch as" a specific player, web
+  // Replay.viewer) makes that fighter the self instead of selfUserId.
+  Battle(App& app, const GameState& game, const std::string& selfUserId, const std::string& modeKey,
+         int viewerFighterId = -1);
   ~Battle();
 
   void receive(const GameState& game);
@@ -266,6 +269,7 @@ class Battle {
   int rosterTable = 0; // 0 stats, 1 miracles
 
   std::string selfUserId;
+  int viewerFighterId = -1; // replay viewer override; -1 = use selfUserId
   int modeIndex = 0; // 0 training, 1 private, 2 duel
   std::string modeKey;
   GameState lastReceived;

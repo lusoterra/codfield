@@ -38,6 +38,7 @@ enum class Dialog {
   KickUser,
   OpenRoomName,
   ModContent,
+  ReplayHand,
 };
 
 struct LaunchOptions {
@@ -231,6 +232,23 @@ class App {
   std::string replayPrevModsJson;
   uint64_t replayLastCount = 0;
   bool replaySaved = false;
+  // Replay player (web replays mod ReplayControls): frames are fed to
+  // the battle one update at a time so the position can step, seek and
+  // pause between updates; speed multiplies the server's
+  // animationPercent in Battle::paced.
+  std::vector<ojson> replayFrames;
+  std::vector<std::pair<int, std::string>> replayPlayers; // (fighter id, name), everyone seen
+  int replayFeedPos = -1;   // index of the last frame handed to the battle
+  bool replayPlaying = true;
+  int replaySpeedIdx = 0;   // 0: 1x, 1: 2x, 2: 4x
+  int replayViewerId = 0;   // fighter id whose hand is shown; 0 = nobody's
+  bool replaySeekDragging = false;
+  double replaySpeedFactor() const {
+    if (!replayActive) return 1.0;
+    static const double speeds[3] = {1.0, 2.0, 4.0};
+    int i = replaySpeedIdx < 0 ? 0 : (replaySpeedIdx > 2 ? 2 : replaySpeedIdx);
+    return speeds[i];
+  }
   std::string pendingReplayPath;
   struct ReplayEntry { std::string path, title, mode, savedAt; };
   std::vector<ReplayEntry> replayFiles;
@@ -378,6 +396,9 @@ class App {
   void drawDialogRoomMods();
   void drawDialogModContent();
   void drawDialogKickUser();
+  void drawDialogReplayHand();
+  void seekReplay(int pos);
+  void drawReplayControls();
   void drawChatOverlays();
   void drawDialogLanguage();
 };

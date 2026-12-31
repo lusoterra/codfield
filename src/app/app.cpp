@@ -197,7 +197,11 @@ bool App::playReplayJson(const std::string& jsonText, int seatId) {
       if (j.contains("mods") && j["mods"].is_object()) data.setMods(j["mods"]);
       else data.setMods(ojson());
     }
-    if (!replay.webFormat && j.contains("setup") && j["setup"].is_object())
+    // Apply the recording's own setup whenever it carries one - web
+    // recordings include setup.rules (so a server-set animationPercent,
+    // e.g. max speed for fun, rides along), native saves include the
+    // whole setup. Without one, the mode defaults apply.
+    if (j.contains("setup") && j["setup"].is_object())
       data.enterSetup(mode, parseRoomSetup(j["setup"]));
     else
       data.enterSetup(mode, std::nullopt);
@@ -208,12 +212,40 @@ bool App::playReplayJson(const std::string& jsonText, int seatId) {
     roomMember = false;
     joiningRoom = false;
     roomHasGame = true;
-    GameState first = decodeGameState(replay.frames[0]);
-    battle = std::make_unique<Battle>(*this, first, selfUid, mode);
+    // Replay player state: keep the frames so playback can seek, step
+    // and switch whose hand is shown (web replays Replay class).
+    replayFrames = replay.frames;
+    replayPlayers.clear();
+    for (auto& fr : replay.frames) {
+      if (!fr.is_object() || !fr.contains("players") || !fr["players"].is_array()) continue;
+      for (auto& pl : fr["players"]) {
+        if (!pl.is_object() || !pl.contains("id") || !pl["id"].is_number()) continue;
+        int pid = pl["id"].get<int>();
+        std::string pname = pl.contains("name") && pl["name"].is_string() ? pl["name"].get<std::string>() : "";
+        bool found = false;
+        for (auto& e : replayPlayers)
+          if (e.first == pid) { if (!pname.empty()) e.second = pname; found = true; break; }
+        if (!found) replayPlayers.push_back({pid, pname});
+      }
+    }
+    replayViewerId = 0;
+    if (!selfUid.empty() && replay.frames[0].is_object() && replay.frames[0].contains("players") &&
+        replay.frames[0]["players"].is_array()) {
+      for (auto& pl : replay.frames[0]["players"]) {
+        if (pl.is_object() && pl.contains("userId") && pl.contains("id") && pl["id"].is_number() &&
+            pl["userId"].is_string() && pl["userId"].get<std::string>() == selfUid) {
+          replayViewerId = pl["id"].get<int>();
+          break;
+        }
+      }
+    }
+    replaySpeedIdx = 0;
+    replayPlaying = true;
+    replaySeekDragging = false;
     replayActive = true;
     replayOpen = false;
     screen = Screen::Battle;
-    for (size_t i = 1; i < replay.frames.size(); i++) battle->receive(decodeGameState(replay.frames[i]));
+    seekReplay(0);
     return true;
   } catch (...) {
     battle.reset();
@@ -313,9 +345,42 @@ void App::downloadServerReplay(const ServerReplayEntry& entry) {
   });
 }
 
+void App::seekReplay(int pos) {
+  if (replayFrames.empty()) return;
+  int end = (int)replayFrames.size() - 1;
+  pos = std::clamp(pos, 0, end);
+  // The viewer's userId (for the Battle's self matching); empty when
+  // nobody's hand is shown - the viewerFighterId override still applies.
+  std::string uid;
+  if (replayViewerId > 0) {
+    for (auto& fr : replayFrames) {
+      if (!fr.is_object() || !fr.contains("players") || !fr["players"].is_array()) continue;
+      for (auto& pl : fr["players"]) {
+        if (pl.is_object() && pl.contains("id") && pl["id"].is_number() && pl["id"].get<int>() == replayViewerId &&
+            pl.contains("userId") && pl["userId"].is_string()) {
+          uid = pl["userId"].get<std::string>();
+          break;
+        }
+      }
+      if (!uid.empty()) break;
+    }
+  }
+  battle.reset();
+  GameState first = decodeGameState(replayFrames[(size_t)pos]);
+  battle = std::make_unique<Battle>(*this, first, uid, roomMode, replayViewerId > 0 ? replayViewerId : -1);
+  replayFeedPos = pos;
+  if (pos >= end) replayPlaying = false;
+}
+
 void App::exitReplay() {
   battle.reset();
   replayActive = false;
+  replayFrames.clear();
+  replayPlayers.clear();
+  replayFeedPos = -1;
+  replayPlaying = true;
+  replayViewerId = 0;
+  replaySeekDragging = false;
   roomHasGame = false;
   if (!replayPrevModsJson.empty()) {
     try { data.setMods(ojson::parse(replayPrevModsJson)); } catch (...) { data.setMods(ojson()); }
@@ -2115,6 +2180,39 @@ void App::drawDialogCopyAccount() {
   if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
 }
 
+void App::drawDialogReplayHand() {
+  int rows = 1 + (int)replayPlayers.size(); // "No hand" plus every player
+  float w = 480, h = 104 + rows * 46.0f;
+  float x = (1080 - w) / 2, y = 30 + std::max(0.0f, (660 - h) / 2);
+  p.rect(x, y, w, h, theme::mint, 20, 2, theme::brand);
+  p.text(data.nativeText("replays.whoseHand"), x, y + 14, 36, true, theme::brand, 48, Align::Center, w);
+  int rowIdx = 0;
+  auto row = [&](int fighterId, const std::string& label) {
+    Rect r{x + 24, y + 72 + rowIdx * 46.0f, w - 48, 40};
+    bool on = replayViewerId == fighterId;
+    p.rect(r.x, r.y, r.w, r.h, on ? theme::mint : theme::neutral, 8, 1, theme::olive);
+    p.text(label, r.x + 12, r.y, 24, true, theme::brand, r.h, Align::Left, r.w - 24, true);
+    drawPressOverlay(*this, r, 8);
+    if (clicked(r)) {
+      play("click");
+      replayViewerId = fighterId;
+      closeDialog();
+      // Rebuild at the current moment (web watchAs), one step back
+      // while an update is mid-animation.
+      int pos = replayFeedPos - (battle && battle->isPlaying() ? 1 : 0);
+      seekReplay(pos);
+      return true;
+    }
+    rowIdx++;
+    return false;
+  };
+  if (row(0, data.nativeText("replays.noHand"))) return;
+  for (auto& e : replayPlayers)
+    if (row(e.first, e.second)) return;
+  Rect panel{x, y, w, h};
+  if (mouseUpThisFrame && !dialogJustOpened && uiLayer == 1 && !contains(panel, mx, my)) closeDialog();
+}
+
 void App::drawDialogKickUser() {
   float w = 480, h = 300;
   float x = (1080 - w) / 2, y = 30 + (660 - h) / 2;
@@ -2325,6 +2423,7 @@ void App::drawDialogs() {
     case Dialog::DeleteAccount: drawDialogDeleteAccount(); break;
     case Dialog::ImportAccount: drawDialogImportAccount(); break;
     case Dialog::CopyAccount: drawDialogCopyAccount(); break;
+    case Dialog::ReplayHand: drawDialogReplayHand(); break;
     case Dialog::PrivateRoom: drawDialogPrivateRoom(); break;
     case Dialog::OpenRoomName: drawDialogOpenRoom(); break;
     case Dialog::RoomMods: drawDialogRoomMods(); break;
@@ -2434,9 +2533,85 @@ void App::drawTopBar() {
   (void)settingsOrHome;
 }
 
+// The replays mod's footer controls (web ReplayControls): step back,
+// play/pause, step forward, seekbar with position, speed cycler
+// (1x/2x/4x), and the whose-hand dropdown. Drawn in place of the
+// bottom bar's middle content while a replay plays; volume stays.
+void App::drawReplayControls() {
+  int count = (int)replayFrames.size();
+  int end = std::max(0, count - 1);
+  auto iconBtn = [&](const Rect& r, const char* svg, bool enabled, const std::function<void()>& fn) {
+    Rect fr{r.x + 2, r.y + 2, r.w - 4, r.h - 4};
+    p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
+    Texture t = images.svg(svg, 96, 96);
+    p.icon(t, fr.x + fr.w / 2 - 10, fr.y + fr.h / 2 - 10, 20, 20,
+           theme::barText.withAlpha(enabled ? 1.0f : 0.35f));
+    if (enabled) drawPressOverlay(*this, r, 5);
+    if (enabled && clicked(r)) { play("click"); fn(); }
+  };
+  bool playingNow = battle && battle->isPlaying();
+  iconBtn(Rect{210, 692, 36, 26}, icons::PREV_ICON, replayFeedPos > 0, [this] { seekReplay(replayFeedPos - 1); });
+  iconBtn(Rect{250, 692, 36, 26}, replayPlaying ? icons::PAUSE_ICON : icons::PLAY_ICON, true, [this, end] {
+    if (replayPlaying) {
+      replayPlaying = false;
+    } else {
+      if (replayFeedPos >= end && battle && !battle->isPlaying()) seekReplay(0); // restart from the top
+      replayPlaying = true;
+    }
+  });
+  iconBtn(Rect{290, 692, 36, 26}, icons::NEXT_ICON, replayFeedPos < end || playingNow, [this] {
+    seekReplay(replayFeedPos + (battle && battle->isPlaying() ? 0 : 1));
+  });
+  // Seekbar: press and drag (or click) to jump; playback resumes from
+  // the new frame on release.
+  Rect seek{334, 702, 340, 6};
+  auto posFromX = [&](float x) {
+    float f = std::clamp((x - seek.x) / seek.w, 0.0f, 1.0f);
+    return (int)std::lround(f * (float)end);
+  };
+  if (hover(seek)) hoverPointer = true;
+  if (mouseDown && !prevMouseDown && hover(seek)) replaySeekDragging = true;
+  int shownPos = replaySeekDragging ? posFromX(mx) : replayFeedPos;
+  float frac = count > 0 ? (float)(shownPos + 1) / (float)count : 0.0f;
+  p.rect(seek.x, seek.y, seek.w, seek.h, theme::mint.withAlpha(0.35f), 3);
+  p.rect(seek.x, seek.y, seek.w * frac, seek.h, theme::mint, 3);
+  p.rect(seek.x + seek.w * frac - 6, 698, 12, 14, theme::mint, 6);
+  if (replaySeekDragging && !mouseDown) {
+    replaySeekDragging = false;
+    bool wasPlaying = replayPlaying;
+    seekReplay(posFromX(mx));
+    replayPlaying = wasPlaying && shownPos < end;
+  }
+  std::string posText = std::to_string(std::max(0, shownPos) + 1) + "/" + std::to_string(count);
+  p.text(posText, 682, 690, 18, false, theme::mint, 30, Align::Left, 56, true);
+  // Speed cycler: 1x -> 2x -> 4x -> 1x.
+  Rect spd{742, 692, 52, 26};
+  p.rect(spd.x, spd.y, spd.w, spd.h, theme::barFace, 5);
+  static const char* speedLabels[3] = {"1x", "2x", "4x"};
+  p.text(speedLabels[std::clamp(replaySpeedIdx, 0, 2)], spd.x, spd.y, 19, true, theme::barText, spd.h,
+         Align::Center, spd.w, true);
+  drawPressOverlay(*this, spd, 5);
+  if (clicked(spd)) { play("click"); replaySpeedIdx = (replaySpeedIdx + 1) % 3; }
+  // Whose-hand dropdown button: opens the player list dialog.
+  Rect hand{798, 692, 170, 26};
+  p.rect(hand.x, hand.y, hand.w, hand.h, theme::barFace, 5);
+  std::string handLabel = data.nativeText("replays.noHand");
+  if (replayViewerId > 0) {
+    for (auto& e : replayPlayers)
+      if (e.first == replayViewerId) { handLabel = e.second; break; }
+  }
+  p.text(handLabel, hand.x + 8, hand.y, 18, false, theme::barText, hand.h, Align::Left, hand.w - 36, true);
+  Texture chev = images.svg(icons::CHEVRON_DOWN_ICON, 96, 96);
+  p.icon(chev, hand.x + hand.w - 26, hand.y + 3, 20, 20, theme::barText);
+  drawPressOverlay(*this, hand, 5);
+  if (clicked(hand)) { play("click"); openDialog(Dialog::ReplayHand); }
+  (void)playingNow;
+}
+
 void App::drawBottomBar() {
   p.rect(0, 690, 1080, 30, theme::bar);
-  if (!config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::barInk, 30, Align::Center, 200, true);
+  bool inReplay = replayActive && battle != nullptr;
+  if (!inReplay && !config.userName.empty()) p.text(config.userName, 10, 690, 20, false, theme::barInk, 30, Align::Center, 200, true);
   auto face = [&](const Rect& r, const char* svg, const std::string& label) {
     Rect fr{r.x + 10, r.y + 3, r.w - 20, 24};
     p.rect(fr.x, fr.y, fr.w, fr.h, theme::barFace, 5);
@@ -2450,7 +2625,9 @@ void App::drawBottomBar() {
   };
   const ModeInfo* roomMi = data.mode(roomMode);
   bool privateChat = roomMi && roomMi->index == 1 && !roomId.empty() && (screen == Screen::Lobby || screen == Screen::Battle);
-  if (privateChat) {
+  if (inReplay) {
+    drawReplayControls();
+  } else if (privateChat) {
     if (!chatHidden) {
       std::string audience = data.text("private", chatToTeam ? "chatToTeam" : "chatToAll");
       textField(*this, "chat.draft", Rect{215, 693, 380, 24}, chatDraft, (size_t)std::max(1, data.rules().maxChatLength), 18,
@@ -2943,6 +3120,14 @@ int App::run() {
     api.poll(gf::nowMs());
     nowMs = (double)(frameNow - startMs);
     if (battle) battle->tick(frameNow);
+    // Replay playback: hand the battle the next update only once the
+    // current one finished animating, like the web player's run loop.
+    if (replayActive && battle && replayPlaying && !battle->isPlaying() &&
+        replayFeedPos + 1 < (int)replayFrames.size()) {
+      replayFeedPos++;
+      battle->receive(decodeGameState(replayFrames[(size_t)replayFeedPos]));
+      if (replayFeedPos >= (int)replayFrames.size() - 1) replayPlaying = false;
+    }
     if (!roomId.empty() && (screen == Screen::Lobby || screen == Screen::Battle)) {
       const ModeInfo* mi = data.mode(roomMode);
       if (mi && mi->index == 1 && nowMs - lastRoomActivityMs > 200000)

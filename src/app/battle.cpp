@@ -58,7 +58,7 @@ int Battle::paced(int ms) const {
   const Rules& r = app.data.rules();
   // animationPercent comes from server rules; multiply in double and clamp
   // so a huge value cannot overflow int or stall playback unboundedly.
-  double v = (double)ms * (double)r.animationPercent / 100.0;
+  double v = (double)ms * (double)r.animationPercent / 100.0 / app.replaySpeedFactor();
   if (!std::isfinite(v) || v < 0) return 0;
   return (int)std::min(60000.0, (double)std::lround(v));
 }
@@ -530,8 +530,8 @@ std::vector<const ItemDef*> Battle::defenseItems() const {
 
 // ---------------------------------------------------------------- lifecycle & snapshots
 
-Battle::Battle(App& a, const GameState& game, const std::string& uid, const std::string& mk)
-    : app(a), selfUserId(uid), modeKey(mk) {
+Battle::Battle(App& a, const GameState& game, const std::string& uid, const std::string& mk, int viewerId)
+    : app(a), selfUserId(uid), viewerFighterId(viewerId), modeKey(mk) {
   if (auto* mi = app.data.mode(mk)) modeIndex = mi->index;
   doomLimit = game.tiebreakGF ? *game.tiebreakGF : -1;
   doomCount = 0;
@@ -544,7 +544,7 @@ Battle::Battle(App& a, const GameState& game, const std::string& uid, const std:
     if (p.alias) { f.hasAlias = true; f.alias = *p.alias; }
     f.team = p.team;
     f.isBot = p.isBot;
-    f.isSelf = f.hasUserId && f.userId == selfUserId;
+    f.isSelf = viewerFighterId >= 0 ? f.id == viewerFighterId : (f.hasUserId && f.userId == selfUserId);
     f.hp = r.startingHp; f.mp = r.startingMp; f.cp = r.startingCp;
     fighters.push_back(f);
   }
@@ -752,7 +752,7 @@ void Battle::reconcileFromGame(const GameState& game) {
       nf.name = p.name;
       if (p.alias) { nf.hasAlias = true; nf.alias = *p.alias; }
       nf.team = p.team;
-      nf.isSelf = nf.hasUserId && nf.userId == selfUserId;
+      nf.isSelf = viewerFighterId >= 0 ? nf.id == viewerFighterId : (nf.hasUserId && nf.userId == selfUserId);
       fighters.push_back(nf);
       f = &fighters.back();
     }
@@ -762,7 +762,7 @@ void Battle::reconcileFromGame(const GameState& game) {
     if (p.alias) { f->hasAlias = true; f->alias = *p.alias; } else f->hasAlias = false;
     f->team = p.team;
     f->isBot = p.isBot;
-    f->isSelf = f->hasUserId && f->userId == selfUserId;
+    f->isSelf = viewerFighterId >= 0 ? f->id == viewerFighterId : (f->hasUserId && f->userId == selfUserId);
     f->hp = p.hp; f->mp = p.mp; f->cp = p.cp;
     f->curses = p.curses;
     f->guardian = p.guardian ? *p.guardian : "";
@@ -2292,7 +2292,7 @@ Task Battle::evJoin(const BattleEvent& ev) {
       nf.id = p.id;
       if (p.userId) { nf.hasUserId = true; nf.userId = *p.userId; }
       nf.name = p.name; if (p.alias) { nf.hasAlias = true; nf.alias = *p.alias; }
-      nf.team = p.team; nf.isBot = p.isBot; nf.isSelf = nf.hasUserId && nf.userId == selfUserId;
+      nf.team = p.team; nf.isBot = p.isBot; nf.isSelf = viewerFighterId >= 0 ? nf.id == viewerFighterId : (nf.hasUserId && nf.userId == selfUserId);
       nf.hp = p.hp; nf.mp = p.mp; nf.cp = p.cp; nf.curses = p.curses; nf.dead = p.dead;
       nf.guardian = p.guardian ? *p.guardian : ""; nf.hasGuardian = p.guardian.has_value();
       nf.joining = true;
