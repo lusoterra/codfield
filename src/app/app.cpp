@@ -2500,8 +2500,9 @@ static void computeFrameTransform(SDL_Window* window, int& pxW, int& pxH, float&
   scale = cssScale * dpr;
   ox = (pxW - 1080.0f * scale) * 0.5f;
   // Centered by default; optionally anchored to the top like the web
-  // client's stage (horizontally centered, flush with the top).
-  oy = topAlign ? 0.0f : (pxH - 720.0f * scale) * 0.5f;
+  // client's stage (horizontally centered, with the same small padding
+  // the web page leaves above the stage).
+  oy = topAlign ? 12.0f * scale : (pxH - 720.0f * scale) * 0.5f;
 }
 
 void App::draw() {
