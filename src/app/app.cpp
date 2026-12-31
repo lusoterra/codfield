@@ -2471,16 +2471,33 @@ void App::drawBottomBar() {
     audio.setVolume(config.volume, config.muted);
     saveConfig();
   }
+  // Volume bars: click a bar, or press and drag across them for a
+  // continuous level. The config is written once when the drag ends.
+  Rect volTrack{vx + 30, 690, 120, 30};
+  auto setVolumeFromX = [&](float x) {
+    int v = (int)std::clamp(std::round((x - volTrack.x) / volTrack.w * 100.0), 0.0, 100.0);
+    if (v == config.volume) return;
+    config.volume = v;
+    if (v > 0) lastVolume = v;
+    audio.setVolume(config.volume, config.muted);
+  };
+  if (hover(volTrack)) hoverPointer = true;
+  if (mouseDown && !prevMouseDown && hover(volTrack)) volumeDragging = true;
+  if (volumeDragging) {
+    if (!mouseDown) {
+      volumeDragging = false;
+      saveConfig();
+    } else {
+      setVolumeFromX(mx);
+    }
+  } else if (hover(volTrack) && clicked(volTrack)) {
+    setVolumeFromX(mx);
+    saveConfig();
+  }
   for (int i = 0; i < 10; i++) {
     Rect br{vx + 30 + i * 12, 690, 12, 30};
-    bool on = level >= (i + 1) * 10;
+    bool on = config.volume >= (i + 1) * 10;
     p.rect(br.x + 1, 695, 10, 20, theme::barInk.withAlpha(on ? 1.0f : 0.25f));
-    if (clicked(br)) {
-      config.volume = (i + 1) * 10;
-      if (config.volume > 0) lastVolume = config.volume;
-      audio.setVolume(config.volume, config.muted);
-      saveConfig();
-    }
   }
 }
 
@@ -2522,6 +2539,7 @@ void App::draw() {
   if (!vk.beginFrame(theme::page)) {
     // A failed frame must still consume this frame's transient input, or a
     // held Backspace/Enter/click would replay against later frames.
+    prevMouseDown = mouseDown;
     mouseUpThisFrame = false;
     rightUpThisFrame = false;
     dialogJustOpened = false;
@@ -2593,6 +2611,7 @@ void App::draw() {
     p.text(toast, (1080 - tw) / 2 + 20, 690 - 70, 26, true, theme::cream, 48, Align::Center, tw - 40, true);
   }
 
+  prevMouseDown = mouseDown;
   mouseUpThisFrame = false;
   rightUpThisFrame = false;
   dialogJustOpened = false;

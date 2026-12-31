@@ -264,6 +264,8 @@ class App {
   bool hasUpdatedAccount = false;
   std::string lastSetupDump;
   int lastVolume = 50;
+  bool volumeDragging = false; // bottom-bar volume slider held down
+  bool prevMouseDown = false;  // mouseDown on the previous frame (press edges)
   double lastAutoMs = -10000.0;
   int autoAlertCount = 0;
 
