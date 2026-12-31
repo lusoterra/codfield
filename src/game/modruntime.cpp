@@ -159,6 +159,16 @@ var Icon = __host("Icon");
 var ItemBubble = __host("ItemBubble");
 var StatBar = __host("StatBar");
 var ChatLog = __viewStub("ChatLog");
+// Bundle-internal dialog button (save-account's account buttons): a
+// labelled button that opens a dialog whose content is the children
+// component.
+function DialogButton(props) {
+    const label = (props && props.label) || "";
+    return __h(Button, {
+        action: () => openDialog({ label: label, content: props ? props.children : null }),
+        children: label,
+    });
+}
 // Bundle-internal icon namespace (icons.ts exports): mods pass these as
 // icon props (e.g. icons_exports.RANKING_ICON); the native renderer maps
 // the marker back to a native glyph or draws the label only.
@@ -1064,7 +1074,7 @@ const std::set<std::string>& canonicalNames() {
         "signal", "computed", "effect", "untracked", "useEffect", "useSignal", "useState", "useMemo",
         "useCallback", "useRef", "h", "__h", "__signal", "__computed", "__effect", "__untracked",
         "modTools", "after", "before", "wrap", "Button", "Fit", "RoomButton", "BarButton", "Stage",
-        "StatBar", "ChatLog", "ItemBubble", "layout", "dialog", "bibleOpen", "getFirebaseUserId",
+        "StatBar", "ChatLog", "ItemBubble", "layout", "dialog", "bibleOpen", "getFirebaseUserId", "DialogButton",
         "GameModeTraining", "GameModePrivate", "GameModeDuel",
         "subscribeToFirestoreDocument", "firestoreDocument", "toInteropObject",
         "TextForm", "Icon", "ms", "paced", "playSound", "sounds", "state", "room", "mode", "page",
