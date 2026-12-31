@@ -251,18 +251,30 @@ void drawSettings(App& app) {
     app.pageScrollMax = (y + modsScroll) - modsTop;
 }
 
-static float pageScrollUpdate(App& app, float contentBottom) {
+// Whole-page scroll for the cream pages (Settings/Credits/Privacy):
+// app.pageScrollMax holds the total content height measured last frame,
+// the viewport is the 660px body, and the wheel moves one clamped step.
+// Callers assign the new total (with bottom padding) at the end of the
+// draw so the clamp is stable frame to frame and the bottom is fully
+// reachable.
+static float pageScrollUpdate(App& app, float viewportH) {
   float wheel = app.wheelDelta;
   app.wheelDelta = 0;
-  app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - 630.0f));
-  app.pageScrollMax = contentBottom;
+  float maxScroll = std::max(0.0f, app.pageScrollMax - viewportH);
+  app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, maxScroll);
   return app.pageScroll;
+}
+
+static void finishPageScroll(App& app, float totalH, float viewportH) {
+  app.pageScrollMax = totalH;
+  app.pageScroll = std::clamp(app.pageScroll, 0.0f, std::max(0.0f, totalH - viewportH));
 }
 
 void drawPrivacyPage(App& app) {
   auto& p = app.p;
   p.rect(0, 30, 1080, 660, theme::cream);
-  float scroll = pageScrollUpdate(app, app.pageScrollMax);
+  float scroll = pageScrollUpdate(app, 660.0f);
+  p.pushClip(0, 30, 1080, 660);
   float y = 30 + 24 - scroll;
   auto heading = [&](const std::string& text) {
     p.text(text, 60, y, 32, true, theme::leaf, 44);
@@ -273,13 +285,17 @@ void drawPrivacyPage(App& app) {
     float h = p.text(app.data.nativeText(key), 60, y, 22, false, theme::text, 32, Align::Left, 960, false, true);
     y += h + 26;
   }
-  app.pageScrollMax = y - 30;
+  p.popClip();
+  float totalH = (y - 30) + 24.0f; // bottom padding so the last line clears the edge
+  finishPageScroll(app, totalH, 660.0f);
+  float maxScroll = std::max(0.0f, totalH - 660.0f);
+  app.pageScroll = drawScrollbar(app, "privacy", Rect{1054, 38, 12, 644}, app.pageScroll, maxScroll);
 }
 
 void drawCreditsPage(App& app) {
   auto& p = app.p;
   p.rect(0, 30, 1080, 660, theme::cream);
-  float scroll = pageScrollUpdate(app, app.pageScrollMax);
+  float scroll = pageScrollUpdate(app, 660.0f);
   float y = 30 + 16 - scroll;
   // Title box, like the web client's credits page.
   Rect title{340, y, 400, 76};
@@ -338,7 +354,10 @@ void drawCreditsPage(App& app) {
   y += 12;
   float noteH = p.text(app.data.nativeText("credits.assetsNote"), 60, y, 20, false, theme::text, 28, Align::Left, 960, false, true);
   y += noteH + 20;
-  app.pageScrollMax = y - 30;
+  float totalH = (y - 30) + 24.0f; // bottom padding so the last line clears the edge
+  finishPageScroll(app, totalH, 660.0f);
+  float maxScroll = std::max(0.0f, totalH - 660.0f);
+  app.pageScroll = drawScrollbar(app, "credits", Rect{1054, 38, 12, 644}, app.pageScroll, maxScroll);
 }
 
 } // namespace gf

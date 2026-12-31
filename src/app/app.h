@@ -266,6 +266,12 @@ class App {
   int lastVolume = 50;
   bool volumeDragging = false; // bottom-bar volume slider held down
   bool prevMouseDown = false;  // mouseDown on the previous frame (press edges)
+  // Scrollbar dragging state (see drawScrollbar in ui/widgets.cpp).
+  std::string scrollDragId;
+  float scrollDragGrab = 0;         // mouse offset inside the thumb at grab time
+  float scrollDragMax = 0;          // maxScroll snapshot while dragging
+  float scrollDragTravel = 0;       // thumb travel (px) snapshot while dragging
+  float bibleContentMax = 0;        // content maxScroll measured last frame (Bible)
   double lastAutoMs = -10000.0;
   int autoAlertCount = 0;
 
@@ -393,6 +399,12 @@ bool textField(App& app, const std::string& id, const Rect& r, std::string& valu
                float fontSize = 25, const Color& bg = Color::hex(0xeeffaa), const Color& edge = Color::hex(0x889955),
                bool centered = false, bool shadowed = false, const std::string& placeholder = "");
 void drawPanel(App& app, const Rect& r, const Color& bg, float radius, float border, const Color& borderColor);
+// Clamps scroll to 0..maxScroll, draws a draggable scrollbar in track
+// (whose height is the viewport height; nothing is drawn when maxScroll
+// is 0), and returns the possibly updated scroll. Dragging the thumb -
+// or clicking the track to page - moves scroll; wheel input is the
+// caller's job.
+float drawScrollbar(App& app, const std::string& id, const Rect& track, float scroll, float maxScroll);
 void drawBackdropImage(App& app, const std::string& imagePath);
 
 } // namespace gf

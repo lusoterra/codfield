@@ -20,6 +20,43 @@ void drawPanel(App& app, const Rect& r, const Color& bg, float radius, float bor
   app.p.rect(r.x, r.y, r.w, r.h, bg, radius, border, borderColor);
 }
 
+float drawScrollbar(App& app, const std::string& id, const Rect& track, float scroll, float maxScroll) {
+  maxScroll = std::max(0.0f, maxScroll);
+  scroll = std::clamp(scroll, 0.0f, maxScroll);
+  if (app.scrollDragId == id && !app.mouseDown) app.scrollDragId.clear();
+  if (maxScroll <= 0.0f || track.h <= 0.0f) return scroll;
+  const float contentH = track.h + maxScroll;
+  float thumbH = std::clamp(track.h * track.h / contentH, 28.0f, track.h);
+  float travel = std::max(0.0f, track.h - thumbH);
+  auto thumbYFor = [&](float s) { return track.y + (maxScroll > 0.0f ? s / maxScroll * travel : 0.0f); };
+  Rect thumb{track.x, thumbYFor(scroll), track.w, thumbH};
+  if (contains(track, app.mx, app.my)) app.hoverPointer = true;
+  if (app.scrollDragId != id && app.mouseDown && !app.prevMouseDown && app.interactive() && contains(track, app.mx, app.my)) {
+    app.scrollDragId = id;
+    app.scrollDragMax = maxScroll;
+    app.scrollDragTravel = travel;
+    if (contains(thumb, app.mx, app.my)) {
+      app.scrollDragGrab = app.my - thumb.y;
+    } else {
+      // Click on the track outside the thumb pages toward the click,
+      // then grabs the thumb where it lands.
+      float dir = app.my < thumb.y ? -1.0f : 1.0f;
+      scroll = std::clamp(scroll + dir * track.h, 0.0f, maxScroll);
+      thumb.y = thumbYFor(scroll);
+      app.scrollDragGrab = std::clamp(app.my - thumb.y, 0.0f, thumbH);
+    }
+  }
+  if (app.scrollDragId == id && app.mouseDown && app.scrollDragTravel > 0.0f) {
+    float y = std::clamp(app.my - app.scrollDragGrab - track.y, 0.0f, app.scrollDragTravel);
+    scroll = y / app.scrollDragTravel * app.scrollDragMax;
+  }
+  thumb.y = thumbYFor(scroll);
+  bool grabbed = app.scrollDragId == id;
+  app.p.rect(track.x, track.y, track.w, track.h, Color(0, 0, 0, 0.10f), track.w * 0.5f);
+  app.p.rect(thumb.x, thumb.y, thumb.w, thumb.h, theme::olive.withAlpha(grabbed ? 1.0f : 0.75f), thumb.w * 0.5f);
+  return scroll;
+}
+
 // Draws a background image covering a rectangle (like CSS background-size: cover).
 void drawBackdropImage(App& app, const std::string& imagePath) {
   Texture t = app.images.asset(imagePath);

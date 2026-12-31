@@ -181,14 +181,17 @@ static const char* groupBreak(const ItemDef& item) {
 
 struct TileLayout { const ItemDef* item; float x, y; };
 
-static void drawElementsPage(App& app, float contentX, float contentY, float& scroll, float wheel) {
+static float drawElementsPage(App& app, float contentX, float contentY, float scroll) {
   auto& p = app.p;
   struct Row { std::string key; bool none = false; };
   std::vector<Row> rows;
   rows.push_back({"", true});
   for (auto& e : app.data.elements()) if (contentOn(app, e.mod)) rows.push_back({e.key, false});
-  float totalH = 100 + rows.size() * 36 + 65 + 50 + 2 * 40;
-  scroll = std::clamp(scroll - wheel * 60.0f, 0.0f, std::max(0.0f, totalH - 630));
+  // Total height from the same increments the layout below uses, so the
+  // bottom is exactly reachable (no overscroll into blank space).
+  float rowsH = 0;
+  for (auto& row : rows) rowsH += ((!row.none && row.key == "darkness") ? 65.0f : 36.0f) - 1.0f;
+  float totalH = 100 + rowsH + 51 + 2 * 40 + 16.0f; // + bottom padding
   float x = contentX, y = contentY + 100 - scroll, w = 750;
   p.pushClip(contentX - 4, contentY, 812, 630);
   for (size_t i = 0; i < rows.size(); i++) {
@@ -209,9 +212,10 @@ static void drawElementsPage(App& app, float contentX, float contentY, float& sc
   y += 51;
   y = drawNotes(app, {"elementsNote", "lightNote"}, x, y, w);
   p.popClip();
+  return std::max(0.0f, totalH - 630.0f);
 }
 
-static void drawCursesPage(App& app, float contentX, float contentY, float& scroll, float wheel) {
+static float drawCursesPage(App& app, float contentX, float contentY, float scroll) {
   auto& p = app.p;
   const Rules& rules = app.data.rules();
   std::vector<std::string> diseases;
@@ -224,8 +228,9 @@ static void drawCursesPage(App& app, float contentX, float contentY, float& scro
     if (c.key == "cold" || c.key == "fever" || c.key == "hell" || c.key == "heaven") continue;
     others.push_back(c.key);
   }
-  float totalH = 100 + 4 * 100 + 80 + 100;
-  scroll = std::clamp(scroll - wheel * 60.0f, 0.0f, std::max(0.0f, totalH - 630));
+  // Layout below: 100 title, 100 per disease bubble, 10 gap, 3 notes.
+  float diseaseCount = std::min((size_t)4, diseases.size());
+  float totalH = 100 + diseaseCount * 100 + 10 + 3 * 40 + 16.0f; // + bottom padding
   p.pushClip(contentX - 4, contentY, 812, 630);
   float top = contentY + 100 - scroll;
   float leftX = contentX, rightX = contentX + 350;
@@ -243,9 +248,10 @@ static void drawCursesPage(App& app, float contentX, float contentY, float& scro
     y += 100;
   }
   p.popClip();
+  return std::max(0.0f, totalH - 630.0f);
 }
 
-static void drawCatalogPage(App& app, const std::string& catKey, float contentX, float contentY, float& scroll, float wheel) {
+static float drawCatalogPage(App& app, const std::string& catKey, float contentX, float contentY, float scroll) {
   auto& p = app.p;
   // With a search query, match card names/keys across every category
   // (deck-building and similar mods bury cards deep in the catalog);
@@ -293,15 +299,15 @@ static void drawCatalogPage(App& app, const std::string& catKey, float contentX,
   };
   std::vector<std::string> notes;
   for (auto& nm : noteMap) if (nm.first == catKey) notes = nm.second;
-  float notesH = notes.empty() ? 0 : (10 + notes.size() * 40);
-  float totalH = tilesH + notesH;
-  float regionH = 540;
-  scroll = std::clamp(scroll - wheel * 60.0f, 0.0f, std::max(0.0f, totalH - regionH));
+  // Region height first (the clamp used to use a different 540 then
+  // recompute 530, overscrolling by the difference), then the true
+  // content height: tiles, a 10px gap, and 40px per note.
+  float regionTop = contentY + 90 + 10; // catalog grid starts after 90px preview + 10 gap
+  float regionH = contentY + 630 - regionTop;
+  float totalH = tilesH + (notes.empty() ? 0.0f : 10.0f + notes.size() * 40.0f) + 16.0f;
 
   // Preview area: hovered tile shows its card bubble and rate.
   int hovered = -1;
-  float regionTop = contentY + 90 + 10; // catalog grid starts after 90px preview + 10 gap
-  regionH = contentY + 630 - regionTop;
   p.pushClip(contentX - 4, regionTop, 812, regionH);
   for (auto& t : tiles) {
     Rect r{contentX + t.x, regionTop + t.y - scroll, 80, 80};
@@ -328,6 +334,7 @@ static void drawCatalogPage(App& app, const std::string& catKey, float contentX,
       p.text(rate, contentX + 329, contentY + 54, 16, false, theme::text, 28, Align::Left, 364, true);
     }
   }
+  return std::max(0.0f, totalH - regionH);
 }
 
 void drawBible(App& app) {
@@ -356,10 +363,10 @@ void drawBible(App& app) {
       prevL = large;
     }
     if (app.mx < 260) {
-      app.bibleIndexScroll = std::clamp(app.bibleIndexScroll - wheel * 60.0f, 0.0f, std::max(0.0f, total - 630.0f));
+      app.bibleIndexScroll = std::clamp(app.bibleIndexScroll - wheel * 60.0f, 0.0f, std::max(0.0f, total - 645.0f));
       wheel = 0;
     }
-    app.bibleIndexScroll = std::clamp(app.bibleIndexScroll, 0.0f, std::max(0.0f, total - 630.0f));
+    app.bibleIndexScroll = std::clamp(app.bibleIndexScroll, 0.0f, std::max(0.0f, total - 645.0f));
   }
   float ix = 20, iy = 45 - app.bibleIndexScroll;
   const float iw = 220;
@@ -390,21 +397,48 @@ void drawBible(App& app) {
     prevLarge = large;
   }
 
-  // Content area.
+  // Index scrollbar (drawn after the entries so clicks still land first).
+  {
+    float indexTotal = 0;
+    bool prevL = false;
+    for (size_t i = 0; i < pages.size(); i++) {
+      bool large = i < 2;
+      bool section = pages[i] == "trade" || pages[i] == "devils" || pages[i] == "guardians" || pages[i] == "phenomena";
+      if (section) indexTotal += prevL ? 15 : 10;
+      indexTotal += (large ? 70 : 50) + 5;
+      prevL = large;
+    }
+    app.bibleIndexScroll = drawScrollbar(app, "bible-index", Rect{246, 45, 10, 645}, app.bibleIndexScroll,
+                                         std::max(0.0f, indexTotal - 645.0f));
+  }
+
+  // Content area. Wheel over the content uses last frame's measured max
+  // scroll (stable now that page heights come from the real layout).
+  if (wheel != 0.0f) {
+    app.bibleScroll = std::clamp(app.bibleScroll - wheel * 60.0f, 0.0f, app.bibleContentMax);
+    wheel = 0;
+  }
   float cx = 260, cy = 45, cw = 800, ch = 630;
   p.pushClip(cx, cy, cw, ch);
   const std::string& page = pages[app.biblePage];
+  float pageMax = 0;
   if (page.rfind("mod:", 0) == 0) {
     size_t c2 = page.find(':', 4);
     std::string modId = page.substr(4, c2 - 4), name = page.substr(c2 + 1);
     if (app.modRuntime) {
       ModVNode node = app.modRuntime->renderBible(modId, name);
-      if (!node.type.empty()) drawModVNode(app, node, cx + 16, cy + 12 - app.bibleScroll, cw - 32, 24);
+      if (!node.type.empty()) {
+        float h = drawModVNode(app, node, cx + 16, cy + 12 - app.bibleScroll, cw - 32, 24);
+        pageMax = std::max(0.0f, 12 + h + 16.0f - ch);
+      }
     }
-  } else if (page == "elements") drawElementsPage(app, cx, cy, app.bibleScroll, wheel);
-  else if (page == "curses") drawCursesPage(app, cx, cy, app.bibleScroll, wheel);
-  else drawCatalogPage(app, page, cx, cy, app.bibleScroll, wheel);
+  } else if (page == "elements") pageMax = drawElementsPage(app, cx, cy, app.bibleScroll);
+  else if (page == "curses") pageMax = drawCursesPage(app, cx, cy, app.bibleScroll);
+  else pageMax = drawCatalogPage(app, page, cx, cy, app.bibleScroll);
   p.popClip();
+  app.bibleContentMax = pageMax;
+  app.bibleScroll = std::clamp(app.bibleScroll, 0.0f, pageMax);
+  app.bibleScroll = drawScrollbar(app, "bible-content", Rect{1048, cy, 10, ch}, app.bibleScroll, pageMax);
 
   // Card search on catalog pages (also covers cards added by mods).
   if (page != "elements" && page != "curses") {

@@ -690,7 +690,7 @@ void drawOpenRooms(App& app) {
   float listY = BY + 100, listH = 660 - 100;
   float wheel = app.wheelDelta;
   app.wheelDelta = 0;
-  float contentH = (float)app.openRooms.size() * 80.0f;
+  float contentH = (float)app.openRooms.size() * 80.0f + 16.0f; // + bottom padding
   app.openRoomsScroll = std::clamp(app.openRoomsScroll - wheel * 60.0f, 0.0f, std::max(0.0f, contentH - listH));
   p.pushClip(0, listY, 1080, listH);
   float rowX = (1080 - 560) / 2.0f;
@@ -740,6 +740,8 @@ void drawOpenRooms(App& app) {
     p.text(modText("none", "No rooms yet"), (1080 - 560) / 2.0f, listY + 120, 30, true, theme::brand, 40, Align::Center, 560, true);
   }
   p.popClip();
+  app.openRoomsScroll = drawScrollbar(app, "open-rooms", Rect{1054, listY, 12, listH}, app.openRoomsScroll,
+                                      std::max(0.0f, contentH - listH));
 }
 
 } // namespace gf

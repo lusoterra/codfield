@@ -13,7 +13,7 @@ void drawReplaysPage(App& app) {
 
   float wheel = app.wheelDelta;
   app.wheelDelta = 0;
-  app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - 630.0f));
+  app.pageScroll = std::clamp(app.pageScroll - wheel * 60.0f, 0.0f, std::max(0.0f, app.pageScrollMax - 660.0f));
   float scroll = app.pageScroll;
 
   float y = 30 + 16 - scroll;
@@ -147,7 +147,11 @@ void drawReplaysPage(App& app) {
     }
   }
 
-  app.pageScrollMax = y - 30;
+  float totalH = (y - 30) + 24.0f; // bottom padding so the last row clears the edge
+  app.pageScrollMax = totalH;
+  app.pageScroll = std::clamp(app.pageScroll, 0.0f, std::max(0.0f, totalH - 660.0f));
+  app.pageScroll = drawScrollbar(app, "replays", Rect{1054, 38, 12, 644}, app.pageScroll,
+                                 std::max(0.0f, totalH - 660.0f));
 }
 
 } // namespace gf
