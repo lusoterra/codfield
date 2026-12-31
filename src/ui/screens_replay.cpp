@@ -147,7 +147,7 @@ void drawReplaysPage(App& app) {
     }
   }
 
-  float totalH = (y - 30) + 24.0f; // bottom padding so the last row clears the edge
+  float totalH = (y + scroll - 30) + 24.0f; // unscrolled height + bottom padding
   app.pageScrollMax = totalH;
   app.pageScroll = std::clamp(app.pageScroll, 0.0f, std::max(0.0f, totalH - 660.0f));
   app.pageScroll = drawScrollbar(app, "replays", Rect{1054, 38, 12, 644}, app.pageScroll,

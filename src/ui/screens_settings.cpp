@@ -293,7 +293,7 @@ void drawPrivacyPage(App& app) {
     y += h + 26;
   }
   p.popClip();
-  float totalH = (y - 30) + 24.0f; // bottom padding so the last line clears the edge
+  float totalH = (y + scroll - 30) + 24.0f; // unscrolled height + bottom padding
   finishPageScroll(app, totalH, 660.0f);
   float maxScroll = std::max(0.0f, totalH - 660.0f);
   app.pageScroll = drawScrollbar(app, "privacy", Rect{1054, 38, 12, 644}, app.pageScroll, maxScroll);
@@ -361,7 +361,10 @@ void drawCreditsPage(App& app) {
   y += 12;
   float noteH = p.text(app.data.nativeText("credits.assetsNote"), 60, y, 20, false, theme::text, 28, Align::Left, 960, false, true);
   y += noteH + 20;
-  float totalH = (y - 30) + 24.0f; // bottom padding so the last line clears the edge
+  // Unscrolled content height: y is already shifted by -scroll, so add
+  // it back - measuring from the scrolled y made the maximum shrink as
+  // you scrolled down and clamped you back up (the finicky bottom).
+  float totalH = (y + scroll - 30) + 24.0f; // + bottom padding
   finishPageScroll(app, totalH, 660.0f);
   float maxScroll = std::max(0.0f, totalH - 660.0f);
   app.pageScroll = drawScrollbar(app, "credits", Rect{1054, 38, 12, 644}, app.pageScroll, maxScroll);
