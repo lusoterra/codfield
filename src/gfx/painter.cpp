@@ -207,7 +207,11 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
   // Glyphs are rasterized supersampled at fractional pen positions (like a
   // browser). Do not snap glyphs to whole pixels: rounding each glyph
   // independently destroys fractional advances and kerning, making letter
-  // spacing uneven. The shader gamma-corrects coverage (mode 3).
+  // spacing uneven. The shader gamma-corrects coverage (mode 3). The light
+  // comparison modes use plain coverage (mode 4), and light-snap rounds the
+  // quad origin to whole device pixels to show what snapping costs.
+  bool plain = text_->plainCoverage();
+  bool snap = text_->snapGlyphs();
   float pxOrigin = originX_ + startX * scale_;
   float pyBaseline = originY_ + baseline * scale_;
   for (auto& g : glyphs) {
@@ -216,10 +220,11 @@ float Painter::drawLine(std::string_view line, float x, float y, float size, boo
       a = Vertex{};
       a.x = px; a.y = py; a.u = u; a.v = vv;
       a.r = color.r; a.g = color.g; a.b = color.b; a.a = color.a;
-      a.mode = 3.0f;
+      a.mode = plain ? 4.0f : 3.0f;
     };
     float x0 = pxOrigin + g.x;
     float y0 = pyBaseline + g.y;
+    if (snap) { x0 = std::round(x0); y0 = std::round(y0); }
     float x1 = x0 + g.w, y1 = y0 + g.h;
     set(v[0], x0, y0, g.u0, g.v0);
     set(v[1], x1, y0, g.u1, g.v0);

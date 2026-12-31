@@ -45,6 +45,15 @@ class TextEngine {
   Texture atlasTexture() const { return atlas_; }
   int atlasSize() const { return atlasSize_; }
 
+  // Rendering mode (GODFIELD_TEXT_MODE): plainCoverage selects the shader's
+  // uncorrected coverage path used by the 1:1 light-hinted modes, and
+  // snapGlyphs turns on whole-pixel glyph placement for light-snap.
+  bool plainCoverage() const { return mode_ != Mode::Super; }
+  bool snapGlyphs() const { return mode_ == Mode::LightSnap; }
+  const char* modeName() const {
+    return mode_ == Mode::Super ? "super" : mode_ == Mode::Light ? "light" : "light-snap";
+  }
+
  private:
   struct Face {
     FT_Face ft = nullptr;
@@ -66,7 +75,15 @@ class TextEngine {
   // produced or cached and `out` is ignored (used for measuring).
   float shapeImpl(std::string_view text, float size, bool bold, std::vector<TextGlyph>& out, bool rasterize);
 
-  static constexpr int kSupersample = 4;
+  // Rendering mode, from GODFIELD_TEXT_MODE at init (default "super").
+  // Super: 4x supersampled unhinted glyphs, mip-biased sampling, mask-gamma
+  //   correction in the shader (browser-parity default).
+  // Light: 1:1 device-size glyphs with FreeType light hinting (the engine
+  //   SDL_ttf's TTF_HINTING_LIGHT drives), plain coverage, fractional pens.
+  // LightSnap: Light with glyph quads snapped to whole device pixels.
+  enum class Mode { Super, Light, LightSnap };
+  Mode mode_ = Mode::Super;
+  int supersample_ = 4; // atlas texels per screen pixel for the current mode
   static constexpr int kPad = 2; // zero texels kept around every glyph in the atlas
 
   VkRenderer* vk_ = nullptr;

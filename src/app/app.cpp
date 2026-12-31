@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -2763,6 +2764,25 @@ void App::draw() {
   }
 
   computeFrameTransform(window, winPxW, winPxH, frameScale, frameOriginX, frameOriginY, nullptr, config.windowAtTop);
+
+  if (getenv("GODFIELD_DEBUG_TEXT")) {
+    // Print whenever any of the sizing inputs changes: window size in points
+    // vs pixels (the display scale), the swapchain extent the glyphs are
+    // rasterized against, and the stage scale text is sized by.
+    static int lastPtsW = -1, lastPtsH = -1, lastPxW = -1, lastPxH = -1;
+    static float lastScale = -1.0f;
+    int ptsW = 0, ptsH = 0;
+    SDL_GetWindowSize(window, &ptsW, &ptsH);
+    const VkExtent2D ext = vk.extent();
+    if (ptsW != lastPtsW || ptsH != lastPtsH || winPxW != lastPxW || winPxH != lastPxH ||
+        frameScale != lastScale) {
+      float dpr = winPxW > 0 && ptsW > 0 ? (float)winPxW / (float)ptsW : 1.0f;
+      fprintf(stderr,
+              "text-debug: window %dx%d pts, %dx%d px (dpr %.3f), swapchain %ux%u, stage scale %.4f, mode %s\n",
+              ptsW, ptsH, winPxW, winPxH, dpr, ext.width, ext.height, frameScale, text.modeName());
+      lastPtsW = ptsW; lastPtsH = ptsH; lastPxW = winPxW; lastPxH = winPxH; lastScale = frameScale;
+    }
+  }
 
   if (bibleOpen && dialog != Dialog::None) closeDialog();
   hoverPointer = false;

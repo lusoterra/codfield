@@ -25,6 +25,13 @@ static size_t nextCp(std::string_view s, size_t i, uint32_t& cp) {
 bool TextEngine::init(VkRenderer* vk, const std::string& bundledFont, std::string* error) {
   vk_ = vk;
   bundledFont_ = bundledFont;
+  // A/B rendering mode: "super" (default), "light" (1:1 light-hinted
+  // coverage) or "light-snap" (light + whole-pixel glyph placement).
+  if (const char* m = getenv("GODFIELD_TEXT_MODE")) {
+    if (!strcmp(m, "light")) { mode_ = Mode::Light; supersample_ = 1; }
+    else if (!strcmp(m, "light-snap")) { mode_ = Mode::LightSnap; supersample_ = 1; }
+    else mode_ = Mode::Super;
+  }
   if (!FcInit()) { if (error) *error = "fontconfig init failed"; return false; }
   FT_Library lib = nullptr;
   if (FT_Init_FreeType(&lib) != 0) { if (error) *error = "freetype init failed"; return false; }
@@ -200,7 +207,7 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
   // Quantizing to half pixels bounds the cache/atlas when the window is resized
   // continuously, at the cost of at most a quarter pixel of glyph size error.
   float rasterPx = std::max(1.0f, std::round(size * 2.0f) / 2.0f);
-  int rasterScale = (int)std::lround(rasterPx * kSupersample * 64.0f); // 26.6
+  int rasterScale = (int)std::lround(rasterPx * supersample_ * 64.0f); // 26.6
   float penX = 0;
   size_t i = 0;
   while (i < text.size()) {
@@ -263,12 +270,19 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
         if (it == glyphs_.end()) {
           CachedGlyph nc;
           nc.empty = true;
-          if (FT_Load_Glyph(ft, gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) == 0 &&
+          // Super mode rasterizes unhinted (layout advances below are unhinted
+          // too; hinted bitmaps against unhinted advances made glyphs overlap
+          // or gap erratically compared to the browser). The light modes are
+          // the 1:1 comparison path: FreeType light hinting - the same engine
+          // setting SDL_ttf's TTF_HINTING_LIGHT drives - with plain coverage.
+          int loadFlags = (mode_ == Mode::Super ? (int)FT_LOAD_NO_HINTING : (int)FT_LOAD_TARGET_LIGHT) |
+                          FT_LOAD_NO_BITMAP;
+          if (FT_Load_Glyph(ft, gid, loadFlags) == 0 &&
               FT_Render_Glyph(ft->glyph, FT_RENDER_MODE_NORMAL) == 0) {
             FT_GlyphSlot slot = ft->glyph;
             if (slot->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && slot->bitmap.pitch > 0) {
-              nc.bearingX = slot->bitmap_left / (float)kSupersample;
-              nc.bearingY = slot->bitmap_top / (float)kSupersample;
+              nc.bearingX = slot->bitmap_left / (float)supersample_;
+              nc.bearingY = slot->bitmap_top / (float)supersample_;
               nc.w = (int)slot->bitmap.width;
               nc.h = (int)slot->bitmap.rows;
               if (nc.w > 0 && nc.h > 0) {
@@ -305,7 +319,7 @@ float TextEngine::shapeImpl(std::string_view text, float size, bool bold, std::v
         float gy = -(pos[gi].y_offset / 64.0f) - cg.bearingY;
         TextGlyph tg;
         tg.x = gx; tg.y = gy;
-        tg.w = cg.w / (float)kSupersample; tg.h = cg.h / (float)kSupersample;
+        tg.w = cg.w / (float)supersample_; tg.h = cg.h / (float)supersample_;
         tg.u0 = cg.ax / (float)atlasSize_; tg.v0 = cg.ay / (float)atlasSize_;
         tg.u1 = (cg.ax + cg.w) / (float)atlasSize_; tg.v1 = (cg.ay + cg.h) / (float)atlasSize_;
         out.push_back(tg);
