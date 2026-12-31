@@ -96,6 +96,11 @@ static void replayOpenCallback(void* userdata, const char* const* filelist, int)
   if (app && filelist && filelist[0]) app->pendingReplayPath = filelist[0];
 }
 
+static void replayExportCallback(void* userdata, const char* const* filelist, int) {
+  auto* app = (App*)userdata;
+  if (app && filelist && filelist[0]) app->pendingReplayExportPath = filelist[0];
+}
+
 std::string App::replaysDir() {
   std::string dir = pathJoin(dataDir(), "replays");
   ensureDir(dir);
@@ -139,17 +144,13 @@ void App::refreshReplayList() {
   }
 }
 
-bool App::saveReplayToFile() {
-  if (replaySnaps.size() < 2) return false;
+ojson App::buildReplayDoc() {
   std::time_t t = std::time(nullptr);
   std::tm tm{};
   localtime_r(&t, &tm);
-  char stamp[32];
-  std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
   char savedAt[32];
   std::strftime(savedAt, sizeof(savedAt), "%Y-%m-%d %H:%M", &tm);
   std::string mode = roomMode.empty() ? std::string("training") : roomMode;
-  std::string name = std::string(stamp) + "_" + mode + ".json";
   ojson doc = ojson::object();
   doc["format"] = "godfield-replay";
   doc["version"] = 1;
@@ -161,12 +162,53 @@ bool App::saveReplayToFile() {
     try { doc["mods"] = ojson::parse(lastModsJson); } catch (...) {}
   }
   doc["snapshots"] = replaySnaps;
-  if (writeFile(pathJoin(replaysDir(), name), doc.dump(2))) {
+  return doc;
+}
+
+bool App::saveReplayToFile(bool announce) {
+  if (replaySnaps.size() < 2) return false;
+  std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char stamp[32];
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+  std::string mode = roomMode.empty() ? std::string("training") : roomMode;
+  std::string path = pathJoin(replaysDir(), std::string(stamp) + "_" + mode + ".json");
+  if (writeFile(path, buildReplayDoc().dump(2))) {
     replaySaved = true;
-    showToast(data.nativeText("replays.saved"), 2.5);
+    replaySavedPath = path;
+    if (announce) {
+      replaySavedToastPending = false;
+      showToast(data.nativeText("replays.saved"), 2.5);
+    } else {
+      // The final snapshot arrived before its death/ending animations played;
+      // the toast waits until the victory screen is actually showing.
+      replaySavedToastPending = true;
+    }
     return true;
   }
   return false;
+}
+
+void App::exportReplayToFile() {
+  if (replaySnaps.size() < 2) return;
+  std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&t, &tm);
+  char stamp[32];
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+  std::string mode = roomMode.empty() ? std::string("training") : roomMode;
+  std::string def = pathJoin(replaysDir(), std::string(stamp) + "_" + mode + ".json");
+  SDL_DialogFileFilter filters[] = {{"JSON", "json"}};
+  SDL_ShowSaveFileDialog(replayExportCallback, this, window, filters, 1, def.c_str());
+}
+
+bool App::playSavedReplay() {
+  if (replaySnaps.size() < 2) return false;
+  if (!replaySaved || replaySavedPath.empty()) {
+    if (!saveReplayToFile(false)) return false;
+  }
+  return playReplayFile(replaySavedPath);
 }
 
 bool App::playReplayFile(const std::string& path) { return playReplayJson(readFile(path), 0); }
@@ -243,6 +285,7 @@ bool App::playReplayJson(const std::string& jsonText, int seatId) {
     replaySpeedIdx = 0;
     replayPlaying = true;
     replaySeekDragging = false;
+    replaySavedToastPending = false;
     replayActive = true;
     replayOpen = false;
     screen = Screen::Battle;
@@ -328,7 +371,7 @@ void App::playServerReplay(const ServerReplayEntry& entry) {
   });
 }
 
-void App::downloadServerReplay(const ServerReplayEntry& entry) {
+void App::exportServerReplay(const ServerReplayEntry& entry) {
   ServerReplayEntry e = entry;
   api.fetchReplay(e.id, [this, e](bool ok, const std::string& body) {
     if (!ok || body.empty()) {
@@ -989,6 +1032,8 @@ void App::connectToServer(const ServerEntry& entry, bool persist) {
   chatLogOpen = false;
   replaySnaps.clear();
   replaySaved = false;
+  replaySavedPath.clear();
+  replaySavedToastPending = false;
   replayLastCount = 0;
   replayActive = false;
   roomState = RoomState{};
@@ -1074,6 +1119,9 @@ void App::fetchModBundle() {
         host.isModOn = [this](const std::string& id) { return data.isModOn(id); };
         host.modSettingsJson = [this](const std::string& id) { return data.modSettings(id).dump(); };
         host.modText = [this](const std::string& id, const std::string& key) -> std::optional<std::string> {
+            // Desktop wording: the replays mod's browser "Download" is an
+            // export to a local file here.
+            if (id == "replays" && key == "download") return data.nativeText("replays.export");
             std::string t = data.modText(id, key);
             if (t.empty()) return std::nullopt;
             return t;
@@ -1475,6 +1523,8 @@ void App::enterRoom(const std::string& mode, const std::string& id) {
   battle.reset();
   replaySnaps.clear();
   replaySaved = false;
+  replaySavedPath.clear();
+  replaySavedToastPending = false;
   replayLastCount = 0;
   activeFieldId.clear();
   activeBuffer = nullptr;
@@ -1525,6 +1575,8 @@ void App::leaveRoom() {
   battle.reset();
   replaySnaps.clear();
   replaySaved = false;
+  replaySavedPath.clear();
+  replaySavedToastPending = false;
   replayLastCount = 0;
   roomHasGame = false;
   roomMember = false;
@@ -1902,6 +1954,8 @@ void App::onRoomSnapshot(const ojson& doc) {
     if (!battle) {
       replaySnaps.clear();
       replaySaved = false;
+      replaySavedPath.clear();
+      replaySavedToastPending = false;
       replaySelfUid = api.identity().uid;
       replaySetup = (doc.contains("setup") && doc["setup"].is_object()) ? doc["setup"] : ojson();
       replayLastCount = 0;
@@ -1920,7 +1974,9 @@ void App::onRoomSnapshot(const ojson& doc) {
       screen = Screen::Battle;
     }
     refreshChatAudience();
-    if (g.isOver && config.autoSaveReplays && !replaySaved && replaySnaps.size() > 1) saveReplayToFile();
+    // Write the file now (the snapshot just landed), but defer its toast
+    // until the ending animations finish; see saveReplayToFile.
+    if (g.isOver && config.autoSaveReplays && !replaySaved && replaySnaps.size() > 1) saveReplayToFile(false);
     config.lastMode = roomMode;
     config.lastRoomId = roomId;
     config.lastGameUpdatedAt = nowMs;
@@ -2961,6 +3017,18 @@ int App::run() {
       pendingReplayPath.clear();
       playReplayFile(path);
     }
+    if (!pendingReplayExportPath.empty()) {
+      std::string path = pendingReplayExportPath;
+      pendingReplayExportPath.clear();
+      if (writeFile(path, buildReplayDoc().dump(2))) {
+        replaySaved = true;
+        replaySavedPath = path;
+        replaySavedToastPending = false;
+        showToast(data.nativeText("replays.saved"), 2.5);
+      } else {
+        showToast(data.nativeText("replays.loadError"), 3.0);
+      }
+    }
     if (!pendingImportPath.empty()) {
       std::string path = pendingImportPath;
       pendingImportPath.clear();
@@ -3140,6 +3208,13 @@ int App::run() {
     api.poll(gf::nowMs());
     nowMs = (double)(frameNow - startMs);
     if (battle) battle->tick(frameNow);
+    // The auto-saved replay toast waits until the ending animations have
+    // played out: playback idle with the victory banner showing.
+    if (replaySavedToastPending && !replayActive && battle && battle->isOver && battle->board.ending &&
+        !battle->isPlaying()) {
+      replaySavedToastPending = false;
+      showToast(data.nativeText("replays.saved"), 2.5);
+    }
     // Replay playback: hand the battle the next update only once the
     // current one finished animating, like the web player's run loop.
     if (replayActive && battle && replayPlaying && !battle->isPlaying() &&

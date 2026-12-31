@@ -1236,7 +1236,32 @@ static void drawCommandUi(App& app, Battle& b) {
         handled = true;
       }
     }
-    if (!handled) drawNativeResult();
+    if (!handled) {
+      drawNativeResult();
+      // Replay/Export pair spanning the big button's width directly below it.
+      // When a mod handled the result actions above, its own Replay/Export
+      // buttons already own this area, so the native pair stays out of the way.
+      if (!app.replayActive && app.replaySnaps.size() > 1) {
+        float pairY = BY + 438, pairH = 54, gap = 8;
+        float pairW = (480.0f - gap) * 0.5f;
+        Rect watch{static_cast<float>(HALF) - 240, pairY, pairW, pairH};
+        Rect exp{watch.x + pairW + gap, pairY, pairW, pairH};
+        p.rect(watch.x, watch.y, watch.w, watch.h, theme::brandBlue, 12);
+        p.text(app.data.nativeText("replays.watchAgain"), watch.x, watch.y, 26, true, theme::mint, watch.h, Align::Center, watch.w, true);
+        drawPressOverlay(app, watch, 12);
+        if (app.clicked(watch)) {
+          app.play("click");
+          app.playSavedReplay();
+        }
+        p.rect(exp.x, exp.y, exp.w, exp.h, theme::leaf, 12);
+        p.text(app.data.nativeText("replays.export"), exp.x, exp.y, 26, true, theme::mint, exp.h, Align::Center, exp.w, true);
+        drawPressOverlay(app, exp, 12);
+        if (app.clicked(exp)) {
+          app.play("click");
+          app.exportReplayToFile();
+        }
+      }
+    }
   }
   // Streamed mods' view additions after the command view (e.g. storm's
   // Call button, which checks the mode and attack phase itself).
@@ -1333,14 +1358,8 @@ static void drawBattleScreenNative(App& app) {
   if (preview.modelId > 0) {
     drawItemBubble(app, app.data.card(preview.modelId), 770, BY + 420, &preview.opts);
   }
-  // Save the finished battle as a replay file (live games only, not in playback).
-  if (b.isOver && !app.replayActive && !app.replaySaved && app.replaySnaps.size() > 1) {
-    Rect save{390, BY + 430, 300, 54};
-    p.rect(save.x, save.y, save.w, save.h, theme::brandBlue, 12);
-    p.text(app.data.nativeText("replays.save"), save.x, save.y, 26, true, theme::mint, save.h, Align::Center, save.w, true);
-    drawPressOverlay(app, save, 12);
-    if (app.clicked(save)) app.saveReplayToFile();
-  }
+  // The Replay/Export pair below the big result button lives in
+  // drawCommandUi, next to the result actions it follows.
 }
 
 void drawBattleScreen(App& app) {

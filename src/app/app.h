@@ -232,6 +232,12 @@ class App {
   std::string replayPrevModsJson;
   uint64_t replayLastCount = 0;
   bool replaySaved = false;
+  std::string replaySavedPath;
+  // Auto-save writes the replay file as soon as the final snapshot arrives,
+  // but the "Replay saved." toast is deferred until the death/ending
+  // animations have played out and the victory screen is showing.
+  bool replaySavedToastPending = false;
+  std::string pendingReplayExportPath;
   // Replay player (web replays mod ReplayControls): frames are fed to
   // the battle one update at a time so the position can step, seek and
   // pause between updates; speed multiplies the server's
@@ -253,7 +259,7 @@ class App {
   struct ReplayEntry { std::string path, title, mode, savedAt; };
   std::vector<ReplayEntry> replayFiles;
   // Replays listed by the server (replays:list): only games this account
-  // played carry a seat (and may be downloaded); the public list is all.
+  // played carry a seat (and may be exported locally); the public list is all.
   struct ServerReplayEntry {
     std::string id, mode, endedAt, playersText;
     int gf = 0;
@@ -316,12 +322,19 @@ class App {
   // Replay files (saved locally under the data dir, shareable JSON).
   std::string replaysDir();
   void refreshReplayList();
-  bool saveReplayToFile();
+  ojson buildReplayDoc();
+  // Saves the recorded live battle into the replays dir. With announce=false
+  // the saved toast is deferred until the ending screen is shown.
+  bool saveReplayToFile(bool announce = true);
+  // Exports the recorded live battle to a user-chosen file (save dialog).
+  void exportReplayToFile();
+  // Ensures the live battle is saved, then plays it back.
+  bool playSavedReplay();
   bool playReplayFile(const std::string& path);
   bool playReplayJson(const std::string& jsonText, int seatId);
   void fetchServerReplays(bool loadMore);
   void playServerReplay(const ServerReplayEntry& entry);
-  void downloadServerReplay(const ServerReplayEntry& entry);
+  void exportServerReplay(const ServerReplayEntry& entry);
   void exitReplay();
   void pickReplayFile();
   std::string pendingExportJson;

@@ -123,11 +123,11 @@ void drawReplaysPage(App& app) {
       if (entry.seat > 0) {
         Rect dl{row.x + row.w - 140, row.y + 14, 120, 44};
         p.rect(dl.x, dl.y, dl.w, dl.h, theme::leaf, 10);
-        p.text(app.data.nativeText("replays.download"), dl.x, dl.y, 22, true, theme::mint, dl.h, Align::Center, dl.w);
+        p.text(app.data.nativeText("replays.export"), dl.x, dl.y, 22, true, theme::mint, dl.h, Align::Center, dl.w);
         drawPressOverlay(app, dl, 10);
         if (visible && app.clicked(dl)) {
           app.play("click");
-          app.downloadServerReplay(entry);
+          app.exportServerReplay(entry);
           return;
         }
       }
