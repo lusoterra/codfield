@@ -85,7 +85,7 @@ void drawSettings(App& app) {
     if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
     if (SDL_SetClipboardText(app.exportAccountJson().c_str())) app.showToast(app.data.nativeText("settings.accountCopied"), 2.5);
   });
-  action(Rect{gx + 360, y, 340, 40}, app.data.nativeText("settings.downloadAccount"), [&app] {
+  action(Rect{gx + 360, y, 340, 40}, app.data.nativeText("settings.exportAccount"), [&app] {
     if (!app.api.identity().valid()) { app.showToast(app.data.nativeText("settings.noAccount"), 3.0); return; }
     app.pendingExportJson = app.exportAccountJson();
     app.pickAccountFileForExport();
