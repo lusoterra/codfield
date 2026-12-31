@@ -1325,7 +1325,9 @@ static void drawBattleScreenNative(App& app) {
     if (!boardHandled) drawBoard(app, b, preview);
   }
   drawEffects(app, b);
-  if (b.hasStarted) drawHand(app, b, preview);
+  // The hand leaves with the battle: result actions (Finish Battle,
+  // replay save/watch buttons) own the bottom area once it is over.
+  if (b.hasStarted && !b.isOver) drawHand(app, b, preview);
   drawRoster(app, b);
   if (b.hasStarted) drawCommandUi(app, b);
   if (preview.modelId > 0) {
