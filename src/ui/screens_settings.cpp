@@ -22,8 +22,9 @@ void drawSettings(App& app) {
     std::string langName = app.data.text("langNames", app.data.language());
     if (langName.empty()) langName = app.data.language();
     p.text(langName, sel.x + 5, sel.y, 25, false, theme::brand, 40, Align::Left, sel.w - 40, true);
-    // Drop-down arrow.
-    p.rect(sel.x + sel.w - 28, sel.y + 16, 14, 8, theme::olive, 2);
+    // Drop-down chevron at the right edge of the select box.
+    Texture chev = app.images.svg(icons::CHEVRON_DOWN_ICON, 96, 96);
+    p.icon(chev, sel.x + sel.w - 30, sel.y + 6, 28, 28, theme::olive);
     drawPressOverlay(app, sel, 5);
     if (app.clicked(sel)) { app.play("click"); app.openDialog(Dialog::Language); }
     y += 40 + 20;
